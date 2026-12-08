@@ -1,0 +1,83 @@
+"""Stable error envelope: {"error": {"code", "message", "trace_id"}}.
+
+Clients (the Forge UI) switch on `code`, never on `message`.
+"""
+
+from enum import StrEnum
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from services.api.log import get_trace_id, logger
+
+
+class ErrorCode(StrEnum):
+    # Codes required by the spec.
+    UNAUTHENTICATED = "unauthenticated"
+    PERMISSION_DENIED = "permission_denied"
+    LEASE_CONFLICT = "lease_conflict"
+    STALE_FENCING_TOKEN = "stale_fencing_token"  # noqa: S105 - error code, not a secret
+    INVALID_SCOPE = "invalid_scope"
+    SOURCE_UNAVAILABLE = "source_unavailable"
+    # Generic codes so that every error response uses the same envelope.
+    INVALID_REQUEST = "invalid_request"
+    NOT_FOUND = "not_found"
+    INTERNAL = "internal"
+
+
+STATUS_BY_CODE: dict[ErrorCode, int] = {
+    ErrorCode.UNAUTHENTICATED: 401,
+    ErrorCode.PERMISSION_DENIED: 403,
+    ErrorCode.LEASE_CONFLICT: 409,
+    ErrorCode.STALE_FENCING_TOKEN: 409,
+    ErrorCode.INVALID_SCOPE: 403,
+    ErrorCode.SOURCE_UNAVAILABLE: 503,
+    ErrorCode.INVALID_REQUEST: 422,
+    ErrorCode.NOT_FOUND: 404,
+    ErrorCode.INTERNAL: 500,
+}
+
+
+class ApiError(Exception):
+    def __init__(self, code: ErrorCode, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = STATUS_BY_CODE[code]
+
+
+def error_response(code: ErrorCode, message: str) -> JSONResponse:
+    headers = {"WWW-Authenticate": "Bearer"} if code is ErrorCode.UNAUTHENTICATED else None
+    return JSONResponse(
+        status_code=STATUS_BY_CODE[code],
+        content={"error": {"code": code.value, "message": message, "trace_id": get_trace_id()}},
+        headers=headers,
+    )
+
+
+def install_error_handlers(app: FastAPI) -> None:
+    @app.exception_handler(ApiError)
+    async def _api_error(_: Request, exc: ApiError) -> JSONResponse:
+        return error_response(exc.code, exc.message)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:
+        return error_response(ErrorCode.INVALID_REQUEST, "Request validation failed")
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http(_: Request, exc: StarletteHTTPException) -> JSONResponse:
+        if exc.status_code == 404:
+            return error_response(ErrorCode.NOT_FOUND, "Not found")
+        if exc.status_code in (401, 403):
+            code = (
+                ErrorCode.UNAUTHENTICATED if exc.status_code == 401 else ErrorCode.PERMISSION_DENIED
+            )
+            return error_response(code, str(exc.detail))
+        return error_response(ErrorCode.INVALID_REQUEST, str(exc.detail))
+
+    @app.exception_handler(Exception)
+    async def _unhandled(_: Request, exc: Exception) -> JSONResponse:
+        logger.exception("unhandled error")
+        return error_response(ErrorCode.INTERNAL, "Internal error")

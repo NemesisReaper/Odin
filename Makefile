@@ -23,7 +23,7 @@ lint:
 	uv run ruff format --check .
 
 migrate:       ## Apply Alembic migrations inside the api container
-	docker compose run --rm api uv run --no-sync alembic -c infra/migrations/alembic.ini upgrade head
+	docker compose run --rm api alembic -c infra/migrations/alembic.ini upgrade head
 
 tunnel-url:    ## Print the current Cloudflare quick-tunnel URL (profile dev)
 	@docker compose logs tunnel 2>&1 | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -1

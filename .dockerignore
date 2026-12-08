@@ -1,0 +1,8 @@
+.git
+.venv
+**/node_modules
+apps/
+**/__pycache__
+.pytest_cache
+.ruff_cache
+.env
