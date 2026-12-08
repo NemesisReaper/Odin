@@ -21,7 +21,7 @@
 
 Per Atlassian's [App versions](https://developer.atlassian.com/platform/forge/versions/) and [Endpoint manifest reference](https://developer.atlassian.com/platform/forge/manifest-reference/endpoint/) (checked 2026-12-09):
 
-- **Adding a `remotes` entry, modifying a remote `baseUrl`, adding/modifying `endpoint` entries, or changing `permissions.external.fetch.backend` triggers a major-version upgrade** upon `forge deploy`.
+- **Adding a `remotes` entry, modifying a remote `baseUrl`, adding/modifying `endpoint` entries, or changing `permissions.external.fetch.backend` triggers a major-version upgrade** upon `forge deploy`. When deploying with `--non-interactive`, Forge CLI requires `--approve MAJOR_VERSION_RULE` to acknowledge the major-version bump.
 - Unlike minor versions (which roll out automatically), a new major version is **not** active on an installed site until a site admin approves the upgrade via:
 
 ```bash
