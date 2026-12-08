@@ -1,0 +1,25 @@
+# Node
+node_modules/
+apps/forge/static/*/build/
+apps/forge/.forge/
+dist/
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
