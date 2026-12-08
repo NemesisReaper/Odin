@@ -9,24 +9,38 @@ modules:
     - key: jira-issue-panel
       resource: main-custom-ui/entry-2
       resolver:
-        function: resolver-2
+        endpoint: odin-api-endpoint
       viewportSize: medium
       title: Issue panel
       icon: https://developer.atlassian.com/platform/forge/images/issue-panel-icon.svg
+  endpoint:
+    - key: odin-api-endpoint
+      remote: odin-backend
   function:
     - key: resolver
       handler: jira-admin-page.handler
-    - key: resolver-2
-      handler: jira-issue-panel.handler
 resources:
   - key: main-custom-ui
     path: static/main-custom-ui/build
     entry:
       entry: jira-admin-page.html
       entry-2: jira-issue-panel.html
+remotes:
+  - key: odin-backend
+    baseUrl: ${REMOTE_BASE_URL}
+    operations:
+      - compute
+      - fetch
 permissions:
   scopes:
     - read:jira-work
+  external:
+    fetch:
+      backend:
+        - remote: odin-backend
+environment:
+  variables:
+    - REMOTE_BASE_URL
 app:
   runtime:
     name: nodejs24.x
