@@ -7,6 +7,7 @@ httpx.MockTransport, so no network is used.
 import json
 import time
 from collections.abc import Callable
+from uuid import UUID
 
 import httpx
 import jwt
@@ -15,11 +16,12 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 from jwt.algorithms import RSAAlgorithm
 
-from services.api.auth import JwksCache, get_jwks_cache
+from services.api.auth import JwksCache, get_jwks_cache, get_tenant_provisioner
 from services.api.config import Settings, get_settings
 from services.api.main import app
 
 APP_ID = "ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000001"
+TENANT_UUID = UUID("11111111-1111-1111-1111-111111111111")
 JWKS_URL = "https://jwks.test/.well-known/jwks.json"
 KID = "forge/invocation-token/test-key"
 
@@ -83,6 +85,7 @@ def client(jwks_calls: list[str]) -> Callable[..., TestClient]:
     cache = JwksCache(transport=httpx.MockTransport(handler))
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_jwks_cache] = lambda: cache
+    app.dependency_overrides[get_tenant_provisioner] = lambda: lambda _c, _i, _s, _e: TENANT_UUID
     yield TestClient(app)
     app.dependency_overrides.clear()
 

@@ -408,6 +408,16 @@ source = { editable = "intelligence/dependency-analysis" }
 name = "odin-evidence"
 version = "0.0.0"
 source = { editable = "packages/evidence" }
+dependencies = [
+    { name = "pydantic" },
+    { name = "sqlalchemy" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "pydantic", specifier = ">=2.9" },
+    { name = "sqlalchemy", specifier = ">=2.0" },
+]
 
 [[package]]
 name = "odin-intent"

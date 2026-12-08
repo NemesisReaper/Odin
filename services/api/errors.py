@@ -21,6 +21,8 @@ class ErrorCode(StrEnum):
     STALE_FENCING_TOKEN = "stale_fencing_token"  # noqa: S105 - error code, not a secret
     INVALID_SCOPE = "invalid_scope"
     SOURCE_UNAVAILABLE = "source_unavailable"
+    IDEMPOTENCY_CONFLICT = "idempotency_conflict"
+    VALIDATION_ERROR = "validation_error"
     # Generic codes so that every error response uses the same envelope.
     INVALID_REQUEST = "invalid_request"
     NOT_FOUND = "not_found"
@@ -34,6 +36,8 @@ STATUS_BY_CODE: dict[ErrorCode, int] = {
     ErrorCode.STALE_FENCING_TOKEN: 409,
     ErrorCode.INVALID_SCOPE: 403,
     ErrorCode.SOURCE_UNAVAILABLE: 503,
+    ErrorCode.IDEMPOTENCY_CONFLICT: 409,
+    ErrorCode.VALIDATION_ERROR: 422,
     ErrorCode.INVALID_REQUEST: 422,
     ErrorCode.NOT_FOUND: 404,
     ErrorCode.INTERNAL: 500,
@@ -64,7 +68,7 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:
-        return error_response(ErrorCode.INVALID_REQUEST, "Request validation failed")
+        return error_response(ErrorCode.VALIDATION_ERROR, "Request validation failed")
 
     @app.exception_handler(StarletteHTTPException)
     async def _http(_: Request, exc: StarletteHTTPException) -> JSONResponse:

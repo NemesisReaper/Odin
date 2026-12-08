@@ -1,4 +1,4 @@
-"""Forge Invocation Token (FIT) verification.
+"""Forge Invocation Token (FIT) verification and tenant provisioning.
 
 Forge sends `Authorization: Bearer <FIT>` on every call to a remote. Per the Forge Remote
 essentials page (https://developer.atlassian.com/platform/forge/remote/essentials/):
@@ -9,30 +9,38 @@ essentials page (https://developer.atlassian.com/platform/forge/remote/essential
   * `icLabel` present => Isolated Cloud invocation; JWKS URL comes from a template and the
     label must match ^[a-z0-9_-]{1,50}$ before being substituted.
 
-The tenant is derived ONLY from verified claims; request bodies and query strings are
-never consulted.
+The tenant is derived ONLY from verified claims (`cloud_id` + `installation_id` +
+`environment`), provisioned on first verified request, and returned as an internal UUID.
+Any `tenant_id` supplied in query params, headers, or request body is ignored and audited.
 """
 
 import asyncio
+import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any
+from uuid import UUID
 
 import httpx
 import jwt
 from fastapi import Depends, Request
+from odin_evidence.audit import AuditWriter
+from sqlalchemy import Engine
 
 from services.api.config import Settings, get_settings
+from services.api.db import get_engine, provision_tenant, tenant_transaction
 from services.api.errors import ApiError, ErrorCode
-from services.api.log import bind_log_context
+from services.api.log import bind_log_context, get_request_id, get_trace_id
 
 log = logging.getLogger("odin.api.auth")
 
 FIT_ISSUER = "forge/invocation-token"
 ALLOWED_ALGORITHMS = ["RS256"]  # the live Forge JWKS publishes RS256 keys only
 IC_LABEL_RE = re.compile(r"^[a-z0-9_-]{1,50}$")
+_audit_writer = AuditWriter()
 
 
 class JwksCache:
@@ -102,10 +110,38 @@ def get_jwks_cache(settings: Annotated[Settings, Depends(get_settings)]) -> Jwks
     return _jwks_cache
 
 
+def get_db_engine() -> Engine:
+    return get_engine()
+
+
+TenantProvisioner = Callable[[str, str, str | None, str], UUID]
+
+
+def get_tenant_provisioner(
+    engine: Annotated[Engine, Depends(get_db_engine)],
+) -> TenantProvisioner:
+    def _provision(
+        cloud_id: str,
+        installation_id: str,
+        site_url: str | None,
+        environment: str,
+    ) -> UUID:
+        return provision_tenant(
+            engine,
+            cloud_id=cloud_id,
+            installation_id=installation_id,
+            site_url=site_url,
+            environment=environment,
+        )
+
+    return _provision
+
+
 @dataclass(frozen=True)
 class ForgeContext:
     """Verified invocation context. Everything here comes from the signed FIT."""
 
+    tenant_id: UUID
     app_id: str
     installation_id: str
     environment_type: str | None
@@ -118,6 +154,14 @@ class ForgeContext:
     site_url: str | None
     principal: str | None
     claims: dict[str, Any]
+
+    @property
+    def actor_type(self) -> str:
+        return "user" if self.principal else "system"
+
+    @property
+    def actor_id(self) -> str:
+        return self.principal or self.installation_id
 
 
 def _unauth(message: str) -> ApiError:
@@ -146,13 +190,47 @@ def _bearer(request: Request) -> str:
     return token.strip()
 
 
+def _extract_cloud_id(claims: dict[str, Any], app: dict[str, Any]) -> str | None:
+    context = claims.get("context") if isinstance(claims.get("context"), dict) else {}
+    if isinstance(context.get("cloudId"), str) and context["cloudId"]:
+        return context["cloudId"]
+    installation = app.get("installation") if isinstance(app.get("installation"), dict) else {}
+    raw_contexts = installation.get("contexts")
+    contexts = raw_contexts if isinstance(raw_contexts, list) else []
+    for item in contexts:
+        if isinstance(item, dict) and isinstance(item.get("cloudId"), str) and item["cloudId"]:
+            return item["cloudId"]
+    return None
+
+
+async def _detect_spoofed_tenant_sources(request: Request) -> list[str]:
+    sources: list[str] = []
+    if "tenant_id" in request.query_params:
+        sources.append("query")
+    if "x-tenant-id" in request.headers or "tenant-id" in request.headers:
+        sources.append("header")
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        content_type = request.headers.get("content-type", "")
+        if "application/json" in content_type.lower():
+            raw = await request.body()
+            if raw:
+                try:
+                    parsed = json.loads(raw)
+                except ValueError:
+                    parsed = None
+                if isinstance(parsed, dict) and "tenant_id" in parsed:
+                    sources.append("body")
+    return sources
+
+
 async def verify_forge_invocation_token(
     request: Request,
     settings: Annotated[Settings, Depends(get_settings)],
     jwks: Annotated[JwksCache, Depends(get_jwks_cache)],
+    provision: Annotated[TenantProvisioner, Depends(get_tenant_provisioner)],
+    engine: Annotated[Engine, Depends(get_db_engine)],
 ) -> ForgeContext:
     if not settings.forge_app_id:
-        # Fail closed: without a trusted app id we cannot check audience / app.id.
         log.error("FORGE_APP_ID is not configured")
         raise ApiError(ErrorCode.INTERNAL, "Server is not configured")
 
@@ -192,7 +270,6 @@ async def verify_forge_invocation_token(
     app = claims.get("app")
     if not isinstance(app, dict):
         raise _unauth("Missing app claim")
-    # Compare with config, never with another value from the token.
     if app.get("id") != settings.forge_app_id:
         raise _unauth("Token app.id mismatch")
 
@@ -205,21 +282,61 @@ async def verify_forge_invocation_token(
     module = app.get("module") if isinstance(app.get("module"), dict) else {}
     context = claims.get("context") if isinstance(claims.get("context"), dict) else {}
 
+    cloud_id = _extract_cloud_id(claims, app)
+    if not cloud_id:
+        raise _unauth("Missing cloudId in verified token claims")
+    environment_type = env.get("type") or "UNKNOWN"
+
+    tenant_id = provision(cloud_id, installation_id, context.get("siteUrl"), environment_type)
+
     ctx = ForgeContext(
+        tenant_id=tenant_id,
         app_id=app["id"],
         installation_id=installation_id,
-        environment_type=env.get("type"),
+        environment_type=environment_type,
         environment_id=env.get("id"),
         app_version=app.get("appVersion"),
         module_type=module.get("type"),
         module_key=module.get("key"),
-        cloud_id=context.get("cloudId"),
+        cloud_id=cloud_id,
         workspace_id=context.get("workspaceId"),
         site_url=context.get("siteUrl"),
         principal=claims.get("principal"),
         claims=claims,
     )
-    bind_log_context(installation_id=ctx.installation_id, cloud_id=ctx.cloud_id)
+    bind_log_context(
+        tenant_id=str(ctx.tenant_id),
+        installation_id=ctx.installation_id,
+        cloud_id=ctx.cloud_id,
+    )
+
+    spoof_sources = await _detect_spoofed_tenant_sources(request)
+    if spoof_sources:
+        try:
+            with tenant_transaction(engine, ctx.tenant_id) as audit_conn:
+                _audit_writer.record(
+                    audit_conn,
+                    tenant_id=ctx.tenant_id,
+                    actor_type=ctx.actor_type,
+                    actor_id=ctx.actor_id,
+                    action="auth.spoofed_tenant_id_ignored",
+                    target_type="tenant",
+                    target_id=str(ctx.tenant_id),
+                    outcome="denied",
+                    trace_id=get_trace_id(),
+                    request_id=get_request_id(),
+                    payload={
+                        "sources": spoof_sources,
+                        "method": request.method,
+                        "path": request.url.path,
+                    },
+                )
+        except Exception:  # noqa: BLE001 - unit tests without DB still ignore spoofed tenant_id
+            log.warning(
+                "failed to persist spoofed tenant_id audit event",
+                extra={"fields": {"sources": spoof_sources}},
+            )
+
     return ctx
 
 

@@ -10,7 +10,7 @@ DEFAULT_FORGE_JWKS_URL = "https://forge.cdn.prod.atlassian-dev.net/.well-known/j
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    database_url: str = "postgresql+psycopg://odin:odin@localhost:5432/odin"
+    database_url: str = "postgresql+psycopg://odin_app:change-me-locally@localhost:5432/odin"
 
     # Trusted app id. Taken from apps/forge/manifest.yml (`app.id`), NEVER from a token.
     forge_app_id: str = ""
@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     jwks_min_refresh_interval_seconds: int = 30
     # Allowed clock skew when checking exp/nbf/iat.
     jwt_leeway_seconds: int = 10
+
+    # Evidence contract: reject full-document payloads over this excerpt limit.
+    evidence_max_excerpt_chars: int = 4000
 
     log_level: str = "INFO"
 
