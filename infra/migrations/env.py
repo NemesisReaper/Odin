@@ -1,4 +1,4 @@
-"""Alembic environment. Reads DATABASE_URL; no ORM metadata yet (no product tables)."""
+"""Alembic environment. Uses MIGRATION_DATABASE_URL (owner role) when set, else DATABASE_URL."""
 
 import os
 from logging.config import fileConfig
@@ -10,7 +10,7 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-DATABASE_URL = os.environ["DATABASE_URL"]
+DATABASE_URL = os.environ.get("MIGRATION_DATABASE_URL") or os.environ["DATABASE_URL"]
 target_metadata = None
 
 

@@ -18,6 +18,8 @@ services:
       timeout: 3s
       retries: 10
 
+  # Runs with the least-privilege runtime role (`odin_app`, NOBYPASSRLS).
+  # Owner credentials (MIGRATION_DATABASE_URL) are intentionally NOT passed here.
   api:
     build:
       context: .
@@ -33,10 +35,11 @@ services:
       - --reload-dir=packages
       - --no-access-log
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://odin:odin@db:5432/odin}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://odin_app:change-me-locally@db:5432/odin}
       FORGE_APP_ID: ${FORGE_APP_ID:?set FORGE_APP_ID in .env}
       FORGE_JWKS_URL: ${FORGE_JWKS_URL:-https://forge.cdn.prod.atlassian-dev.net/.well-known/jwks.json}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      EVIDENCE_MAX_EXCERPT_CHARS: ${EVIDENCE_MAX_EXCERPT_CHARS:-4000}
     ports:
       - "8000:8000"
     volumes:
@@ -44,6 +47,21 @@ services:
       - ./services:/app/services
       - ./packages:/app/packages
       - ./intelligence:/app/intelligence
+      - ./infra/migrations:/app/infra/migrations
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # One-shot migration runner using the owner role (`odin`). Invoked via `make migrate`.
+  migrate:
+    image: odin-api:dev
+    profiles: ["tools"]
+    command: ["alembic", "-c", "infra/migrations/alembic.ini", "upgrade", "head"]
+    environment:
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:-postgresql+psycopg://odin:change-me-locally@db:5432/odin}
+      ODIN_APP_PASSWORD: ${ODIN_APP_PASSWORD:-change-me-locally}
+      ODIN_MAINT_PASSWORD: ${ODIN_MAINT_PASSWORD:-change-me-locally}
+    volumes:
       - ./infra/migrations:/app/infra/migrations
     depends_on:
       db:

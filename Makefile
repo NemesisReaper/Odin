@@ -4,7 +4,7 @@ FORGE_DIR := apps/forge
 UI_DIR := $(FORGE_DIR)/static/main-custom-ui
 FORGE_ENV ?= development
 
-.PHONY: help up down test lint migrate forge-build forge-deploy tunnel-url
+.PHONY: help up down test lint migrate openapi forge-build forge-deploy tunnel-url
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
@@ -22,8 +22,11 @@ lint:
 	uv run ruff check .
 	uv run ruff format --check .
 
-migrate:       ## Apply Alembic migrations inside the api container
-	docker compose run --rm api alembic -c infra/migrations/alembic.ini upgrade head
+migrate:       ## Apply Alembic migrations using the owner role
+	docker compose --profile tools run --rm migrate
+
+openapi:       ## Export OpenAPI schema to docs/api/openapi.json
+	uv run python -m services.api.export_openapi docs/api/openapi.json
 
 tunnel-url:    ## Print the current Cloudflare quick-tunnel URL (profile dev)
 	@docker compose logs tunnel 2>&1 | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -1
