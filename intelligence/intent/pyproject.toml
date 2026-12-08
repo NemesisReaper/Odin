@@ -1,0 +1,13 @@
+[project]
+name = "odin-intent"
+version = "0.0.0"
+description = "ContextGuard intelligence module: intent (placeholder, no logic yet)"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/odin_intent"]

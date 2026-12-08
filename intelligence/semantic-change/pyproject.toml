@@ -1,0 +1,13 @@
+[project]
+name = "odin-semantic-change"
+version = "0.0.0"
+description = "ContextGuard intelligence module: semantic-change (placeholder, no logic yet)"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/odin_semantic_change"]

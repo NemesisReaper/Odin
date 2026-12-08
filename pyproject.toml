@@ -1,0 +1,76 @@
+[project]
+name = "odin"
+version = "0.0.0"
+description = "odin monorepo (ContextGuard): Forge app + Python backend"
+requires-python = ">=3.12,<3.13"
+# The root depends on every workspace member so a plain `uv sync` installs everything.
+dependencies = [
+    "odin-api",
+    "odin-mcp-server",
+    "odin-policy",
+    "odin-evidence",
+    "odin-intent",
+    "odin-organizational-memory",
+    "odin-coordination",
+    "odin-dependency-analysis",
+    "odin-semantic-change",
+    "odin-verification",
+    "odin-decision-drift",
+    "odin-risk",
+    "odin-calibration",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.6",
+    "cryptography>=43",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = [
+    "services/api",
+    "services/mcp-server",
+    "packages/*",
+    "intelligence/*",
+]
+
+[tool.uv.sources]
+odin-api = { workspace = true }
+odin-mcp-server = { workspace = true }
+odin-policy = { workspace = true }
+odin-evidence = { workspace = true }
+odin-intent = { workspace = true }
+odin-organizational-memory = { workspace = true }
+odin-coordination = { workspace = true }
+odin-dependency-analysis = { workspace = true }
+odin-semantic-change = { workspace = true }
+odin-verification = { workspace = true }
+odin-decision-drift = { workspace = true }
+odin-risk = { workspace = true }
+odin-calibration = { workspace = true }
+
+# ---------- shared tooling config ----------
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+extend-exclude = ["apps/forge", "infra/migrations/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "ASYNC"]
+ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --import-mode=importlib"
+markers = [
+    "integration: needs running services (docker compose)",
+]

@@ -1,0 +1,26 @@
+[project]
+name = "odin-api"
+version = "0.0.0"
+description = "ContextGuard backend API (FastAPI), called by the Forge app via Forge Remote"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "odin-policy",
+    "odin-evidence",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic-settings>=2.4",
+    "pyjwt[crypto]>=2.9",
+    "httpx>=0.27",
+    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.2",
+    "alembic>=1.13",
+]
+
+[tool.uv]
+# Imported as `services.api` from the repo root (e.g. `uvicorn services.api.main:app`),
+# so this member is not built as a wheel; only its dependencies are installed.
+package = false
+
+[tool.uv.sources]
+odin-policy = { workspace = true }
+odin-evidence = { workspace = true }
