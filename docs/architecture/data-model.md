@@ -55,7 +55,16 @@ erDiagram
 | `fencing_counter` *(0004)* | Per-`(tenant_id, repo)` strictly monotonic `bigint` fencing counter. | `PK (tenant_id, repo)` |
 | `lease` *(0004)* | Exclusive resource lease (`repo`, canonical `resource_path`, `owner_execution_id`, `status`: `active`/`released`/`expired`/`revoked_frozen`, `fencing_token`, `expires_at`). No `DELETE` grant. | `IX (tenant_id, repo, status, expires_at)`, `IX (tenant_id, change_id)` |
 | `policy_decision` *(0004)* | Insert-only log of policy allow/deny decisions (`execution_id`, `tool`, `target`, `decision`, `code`, `rule_id`, `trace_id`). No `UPDATE`/`DELETE` grant. | `IX (tenant_id, execution_id, created_at DESC)`, `IX (tenant_id, change_id, created_at DESC)` |
-| `approval_request` *(0004)* | Human approval gate for protected paths (`execution_id`, `resource_path`, `status`, `decided_by`, `decision_reason`). | `IX (tenant_id, execution_id, resource_path, status)` |
+| `approval_request` *(0004/0005)* | Human approval gate for protected paths, release approvals, rollback exceptions, and decision conditions (`approval_type`, `execution_id`, `release_id`, `decision_id`, `status`, `decided_by`). | `IX (tenant_id, execution_id, resource_path, status)`, `IX (tenant_id, release_id, status)`, `IX (tenant_id, decision_id, status)` |
+| `finding` *(0005)* | Minimal finding record (`change_id`, `severity`, `status`, `source`, `evidence_ids[]`) evaluated by `no_open_findings`. | `IX (tenant_id, change_id, status, severity)` |
+| `source_observation` *(0005)* | Append-only structured observations from refreshes, verified event changelogs, and manual attestations (`obs_key`, `observed_value`, `source_origin`, `observed_at`, `expires_at`). Insert-only. | `IX (tenant_id, source_type, source_external_id, obs_key, observed_at DESC)` |
+| `decision` *(0005)* | Versioned human verdict (`go`/`hold`/`risk_accepted`, `rationale`, `decided_by`, `version`, `supersedes_id`, `status`). Core fields immutable via `trg_decision_core_immutable`. | `UNIQUE (tenant_id, change_id, version)`, `IX (tenant_id, change_id, status, version DESC)` |
+| `decision_condition` *(0005)* | Insert-only condition definitions bound to a decision (`key`, `type`, `params`, `required`, `baseline`). | `UNIQUE (tenant_id, decision_id, key)` |
+| `condition_evaluation` *(0005)* | Append-only tri-state (`satisfied`/`violated`/`unknown`) evaluation history with `observed`, `evidence_ids[]`, `source_version`, `trigger_source`. Insert-only. | `IX (tenant_id, condition_id, evaluated_at DESC)` |
+| `decision_validity` *(0005)* | Append-only decision validity transitions (`valid`/`potentially_stale`/`invalid`/`unknown`, `previous_validity`, structured `explanation`). Insert-only. | `IX (tenant_id, decision_id, computed_at DESC)` |
+| `reassessment_task` *(0005)* | Deduplicated human reassessment task opened when validity becomes `potentially_stale` or `invalid` (`status`: `open`/`done`/`dismissed`). | `IX (tenant_id, decision_id, status)` |
+| `release` & `release_condition` *(0005)* | Release grouping (`change_id`, `version_label`, `rollback_analysis`) and required release conditions. | `IX (tenant_id, change_id)`, `UNIQUE (tenant_id, release_id, key)` |
+| `readiness_assessment` *(0005)* | Append-only multi-dimensional readiness snapshots (`dimensions`, `policy_version`, `explanation`). Insert-only. | `IX (tenant_id, release_id, computed_at DESC)` |
 
 ### `sync_status_enum` *(0003)*
 

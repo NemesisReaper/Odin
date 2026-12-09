@@ -51,6 +51,7 @@ sequenceDiagram
   - Only a successful authorized Jira fetch sets `change.source_verified = true` and updates `change.title`.
 - **On source-changed event**:
   - Worker marks active Evidence matching `(source_type, source_external_id)` and every Change matching directly or linked via `change_evidence` as `stale` with `stale_reason` and `stale_since`, and appends a `sync.marked_stale` audit event.
+  - **Step 4 decision-drift integration (zero outbound Atlassian HTTP calls)**: if `avi:jira:updated:issue` includes a `changelog.items` status transition (`field == "status"`, `toString`), the worker records a `jira_status` `source_observation` (`source_origin='event'`). If `avi:confluence:updated:page` includes `content.version.number`, the worker records a `source_version` observation. It then calls `reevaluate_decisions_for_source(..., trigger_source='event')`. Non-status Jira updates only mark Evidence stale so dependent conditions flip to `unknown` (`potentially_stale`) until a user refresh.
 - **Periodic reconciliation**:
   - Every `WORKER_RECONCILE_INTERVAL_SECONDS` (default 300s), `reconcile_freshness_once` marks `fresh` items whose `last_verified_at` is older than `FRESHNESS_STALE_AFTER_SECONDS` (default 3600s) as **`unknown`**. `unknown` stays `unknown` until a real authorized refresh succeeds; missing data is never treated as `fresh`.
 - **Retrieval-time access re-check**:
