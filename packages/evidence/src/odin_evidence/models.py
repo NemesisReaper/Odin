@@ -18,6 +18,13 @@ class EvidenceType(StrEnum):
     HISTORICAL_OUTCOME = "historical_outcome"
 
 
+class SyncStatus(StrEnum):
+    FRESH = "fresh"
+    STALE = "stale"
+    UNKNOWN = "unknown"
+    ERROR = "error"
+
+
 class ChangeCreate(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -40,6 +47,11 @@ class ChangeRecord(BaseModel):
     status: str
     created_by: str | None = None
     version: int
+    last_verified_at: datetime | None = None
+    source_version: str | None = None
+    sync_status: SyncStatus = SyncStatus.UNKNOWN
+    stale_reason: str | None = None
+    stale_since: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -76,7 +88,7 @@ class EvidenceRecord(BaseModel):
     source_url: str | None = None
     source_version: str | None = None
     content_hash: str
-    excerpt: str
+    excerpt: str | None = None
     observed_at: datetime
     valid_from: datetime
     valid_until: datetime | None = None
@@ -84,8 +96,47 @@ class EvidenceRecord(BaseModel):
     confidence: float | None = None
     provenance: dict[str, Any] = Field(default_factory=dict)
     access_scope: str
+    last_verified_at: datetime | None = None
+    sync_status: SyncStatus = SyncStatus.FRESH
+    stale_reason: str | None = None
+    stale_since: datetime | None = None
+    access_verified: bool = True
     created_at: datetime
     updated_at: datetime
+
+
+class ChangeEvidenceListResponse(BaseModel):
+    items: list[EvidenceRecord]
+
+
+class RefreshResult(BaseModel):
+    change: ChangeRecord
+    evidence_created: int
+    evidence_unchanged: int
+    linked_confluence_pages_fetched: int
+    linked_confluence_pages_denied: int
+    evidence_ids: list[UUID] = Field(default_factory=list)
+
+
+class ConnectorHealthRecord(BaseModel):
+    source_type: str
+    last_event_received_at: datetime | None = None
+    last_successful_refresh_at: datetime | None = None
+    last_error: str | None = None
+    last_error_at: datetime | None = None
+
+
+class SyncStatusCounts(BaseModel):
+    fresh: int = 0
+    stale: int = 0
+    unknown: int = 0
+    error: int = 0
+
+
+class SyncStatusResponse(BaseModel):
+    connectors: list[ConnectorHealthRecord]
+    changes: SyncStatusCounts
+    evidence: SyncStatusCounts
 
 
 class AuditEventRecord(BaseModel):

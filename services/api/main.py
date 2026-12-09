@@ -1,8 +1,9 @@
 """ContextGuard backend API. Called by the Forge app through Forge Remote."""
 
 import json
+import time
 from collections.abc import Iterator
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Query, Request
@@ -13,14 +14,18 @@ from odin_evidence.models import (
     AuditTimelinePage,
     ChainVerifyResult,
     ChangeCreate,
+    ChangeEvidenceListResponse,
     ChangeListResponse,
     ChangeRecord,
     EvidenceCreate,
     EvidenceRecord,
+    RefreshResult,
+    SyncStatusResponse,
 )
 from sqlalchemy import Engine, text
 from sqlalchemy.engine import Connection
 
+from services.api.atlassian import AtlassianClient, HttpAtlassianClient, api_base_urls_from_ctx
 from services.api.auth import ForgeAuth, get_db_engine
 from services.api.config import Settings, get_settings
 from services.api.db import check_db, tenant_transaction
@@ -37,14 +42,29 @@ from services.api.log import (
     get_request_id,
     get_trace_id,
 )
+from services.api.sync_service import (
+    get_sync_status,
+    ingest_forge_event,
+    refresh_change_sources,
+)
 
 configure_logging(get_settings().log_level)
 
-app = FastAPI(title="odin-api", version="0.1.0", docs_url=None, redoc_url=None)
+app = FastAPI(title="odin-api", version="0.2.0", docs_url=None, redoc_url=None)
 app.add_middleware(RequestContextMiddleware)
 install_error_handlers(app)
 
 _audit = AuditWriter()
+
+
+def get_atlassian_client(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AtlassianClient:
+    return HttpAtlassianClient(
+        call_timeout_seconds=settings.atlassian_call_timeout_seconds,
+        max_response_bytes=settings.atlassian_max_response_bytes,
+        max_retries=settings.atlassian_max_retries,
+    )
 
 
 def get_tenant_db(
@@ -57,6 +77,19 @@ def get_tenant_db(
 
 
 TenantDB = Annotated[Connection, Depends(get_tenant_db)]
+
+_CHANGE_COLS = (
+    "id, tenant_id, project_id, repository_id, source_type, source_external_id, "
+    "source_verified, title, status, created_by, version, last_verified_at, "
+    "source_version, sync_status, stale_reason, stale_since, created_at, updated_at"
+)
+
+_EVIDENCE_COLS = (
+    "id, tenant_id, project_id, source_type, source_external_id, source_url, "
+    "source_version, content_hash, excerpt, observed_at, valid_from, valid_until, "
+    "evidence_type, confidence, provenance, access_scope, last_verified_at, "
+    "sync_status, stale_reason, stale_since, created_at, updated_at"
+)
 
 
 def _row_to_change(row: dict) -> ChangeRecord:
@@ -159,13 +192,8 @@ def create_change(
     existing = (
         conn.execute(
             text(
-                """
-                SELECT id, tenant_id, project_id, repository_id, source_type,
-                       source_external_id, source_verified, title, status,
-                       created_by, version, created_at, updated_at
-                FROM change
-                WHERE source_type = :source_type AND source_external_id = :source_external_id
-                """
+                f"SELECT {_CHANGE_COLS} FROM change "  # noqa: S608
+                "WHERE source_type = :source_type AND source_external_id = :source_external_id"
             ),
             {
                 "source_type": body.source_type,
@@ -184,7 +212,7 @@ def create_change(
         row = (
             conn.execute(
                 text(
-                    """
+                    f"""
                     INSERT INTO change (
                         tenant_id, project_id, repository_id, source_type,
                         source_external_id, source_verified, title, status, created_by
@@ -192,10 +220,8 @@ def create_change(
                         :tenant_id, :project_id, :repository_id, :source_type,
                         :source_external_id, false, :title, 'open', :created_by
                     )
-                    RETURNING id, tenant_id, project_id, repository_id, source_type,
-                              source_external_id, source_verified, title, status,
-                              created_by, version, created_at, updated_at
-                    """
+                    RETURNING {_CHANGE_COLS}
+                    """  # noqa: S608
                 ),
                 {
                     "tenant_id": ctx.tenant_id,
@@ -248,15 +274,7 @@ def create_change(
 def get_change(change_id: UUID, conn: TenantDB) -> ChangeRecord:
     row = (
         conn.execute(
-            text(
-                """
-                SELECT id, tenant_id, project_id, repository_id, source_type,
-                       source_external_id, source_verified, title, status,
-                       created_by, version, created_at, updated_at
-                FROM change
-                WHERE id = :change_id
-                """
-            ),
+            text(f"SELECT {_CHANGE_COLS} FROM change WHERE id = :change_id"),  # noqa: S608
             {"change_id": change_id},
         )
         .mappings()
@@ -286,19 +304,130 @@ def list_changes(
     where_sql = " AND ".join(clauses)
     rows = conn.execute(
         text(
-            f"""
-            SELECT id, tenant_id, project_id, repository_id, source_type,
-                   source_external_id, source_verified, title, status,
-                   created_by, version, created_at, updated_at
-            FROM change
-            WHERE {where_sql}
-            ORDER BY created_at DESC
-            LIMIT :limit OFFSET :offset
-            """  # noqa: S608 - clauses are static literals
+            f"SELECT {_CHANGE_COLS} FROM change "  # noqa: S608
+            f"WHERE {where_sql} ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
         ),
         params,
     ).mappings()
     return ChangeListResponse(items=[_row_to_change(r) for r in rows])
+
+
+@app.post("/v1/changes/{change_id}/sources/refresh", response_model=RefreshResult)
+async def refresh_sources(
+    change_id: UUID,
+    request: Request,
+    ctx: ForgeAuth,
+    conn: TenantDB,
+    engine: Annotated[Engine, Depends(get_db_engine)],
+    client: Annotated[AtlassianClient, Depends(get_atlassian_client)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> JSONResponse:
+    """Fetch authorized Jira + linked Confluence pages (by ID) and write versioned Evidence."""
+    idem_key = require_idempotency_key(
+        request, ctx=ctx, engine=engine, action="change.sources.refresh"
+    )
+    fingerprint = compute_request_fingerprint(
+        request.method, request.url.path, {"change_id": str(change_id)}
+    )
+    replay = lookup_idempotency(
+        conn,
+        tenant_id=ctx.tenant_id,
+        key=idem_key,
+        fingerprint=fingerprint,
+        ctx=ctx,
+        engine=engine,
+        action="change.sources.refresh",
+    )
+    if replay is not None:
+        status_code, stored_body = replay
+        return JSONResponse(status_code=status_code, content=stored_body)
+
+    user_token = request.headers.get("x-forge-oauth-user")
+    result = await refresh_change_sources(
+        conn,
+        engine=engine,
+        ctx=ctx,
+        change_id=change_id,
+        user_token=user_token,
+        client=client,
+        settings=settings,
+    )
+    response_body = result.model_dump(mode="json")
+    store_idempotency(
+        conn,
+        tenant_id=ctx.tenant_id,
+        key=idem_key,
+        fingerprint=fingerprint,
+        response_status=200,
+        response_body=response_body,
+    )
+    return JSONResponse(status_code=200, content=response_body)
+
+
+@app.get("/v1/changes/{change_id}/evidence", response_model=ChangeEvidenceListResponse)
+async def list_change_evidence(
+    change_id: UUID,
+    request: Request,
+    ctx: ForgeAuth,
+    conn: TenantDB,
+    client: Annotated[AtlassianClient, Depends(get_atlassian_client)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    include_expired: bool = False,
+) -> ChangeEvidenceListResponse:
+    """List Evidence for a Change with retrieval-time access re-check on excerpts.
+
+    If the caller's user token cannot confirm access to a source, the excerpt is withheld
+    and only metadata is returned (`access_verified = false`).
+    """
+    valid_clause = "" if include_expired else "AND e.valid_until IS NULL"
+    rows = (
+        conn.execute(
+            text(
+                f"""
+                SELECT e.id, e.tenant_id, e.project_id, e.source_type, e.source_external_id,
+                       e.source_url, e.source_version, e.content_hash, e.excerpt,
+                       e.observed_at, e.valid_from, e.valid_until, e.evidence_type,
+                       e.confidence, e.provenance, e.access_scope, e.last_verified_at,
+                       e.sync_status, e.stale_reason, e.stale_since, e.created_at, e.updated_at
+                FROM evidence e
+                JOIN change_evidence ce ON ce.evidence_id = e.id AND ce.tenant_id = e.tenant_id
+                WHERE ce.change_id = :change_id {valid_clause}
+                ORDER BY e.observed_at DESC, e.created_at DESC
+                """  # noqa: S608
+            ),
+            {"change_id": change_id},
+        )
+        .mappings()
+        .all()
+    )
+
+    user_token = request.headers.get("x-forge-oauth-user")
+    jira_base, conf_base = api_base_urls_from_ctx(ctx)
+    deadline = time.monotonic() + settings.atlassian_refresh_budget_seconds
+    access_cache: dict[tuple[str, str], bool] = {}
+
+    items: list[EvidenceRecord] = []
+    for row in rows:
+        rec = _row_to_evidence(row)
+        if rec.source_type in ("jira_issue", "confluence_page"):
+            cache_key = (rec.source_type, rec.source_external_id)
+            if cache_key not in access_cache:
+                if not user_token:
+                    access_cache[cache_key] = False
+                else:
+                    access_cache[cache_key] = await client.check_source_access(
+                        jira_base_url=jira_base,
+                        confluence_base_url=conf_base,
+                        source_type=rec.source_type,
+                        source_external_id=rec.source_external_id,
+                        token=user_token,
+                        deadline=deadline,
+                    )
+            if not access_cache[cache_key]:
+                rec = rec.model_copy(update={"excerpt": None, "access_verified": False})
+        items.append(rec)
+
+    return ChangeEvidenceListResponse(items=items)
 
 
 @app.post("/v1/changes/{change_id}/evidence", response_model=EvidenceRecord, status_code=201)
@@ -368,7 +497,7 @@ def attach_evidence(
     row = (
         conn.execute(
             text(
-                """
+                f"""
                 INSERT INTO evidence (
                     tenant_id, project_id, source_type, source_external_id,
                     source_url, source_version, content_hash, excerpt,
@@ -381,11 +510,8 @@ def attach_evidence(
                     CAST(:evidence_type AS evidence_type_enum),
                     :confidence, CAST(:provenance AS jsonb), :access_scope
                 )
-                RETURNING id, tenant_id, project_id, source_type, source_external_id,
-                          source_url, source_version, content_hash, excerpt,
-                          observed_at, valid_from, valid_until, evidence_type,
-                          confidence, provenance, access_scope, created_at, updated_at
-                """
+                RETURNING {_EVIDENCE_COLS}
+                """  # noqa: S608
             ),
             {
                 "tenant_id": ctx.tenant_id,
@@ -491,6 +617,24 @@ def get_change_audit(
         limit=limit,
         offset=offset,
     )
+
+
+@app.post("/v1/events/forge", status_code=202)
+def receive_forge_event(
+    body: dict[str, Any],
+    ctx: ForgeAuth,
+    conn: TenantDB,
+) -> JSONResponse:
+    """Fast-ack Forge Remote event receiver (< 5s): verifies FIT, dedupes, enqueues only."""
+    result = ingest_forge_event(conn, ctx=ctx, body=body)
+    code = 202 if result.get("status") == "enqueued" else 200
+    return JSONResponse(status_code=code, content=result)
+
+
+@app.get("/v1/sync/status", response_model=SyncStatusResponse)
+def sync_status(conn: TenantDB) -> SyncStatusResponse:
+    """Connector health and counts of fresh/stale/unknown/error items for the tenant."""
+    return get_sync_status(conn)
 
 
 @app.get("/v1/audit/verify", response_model=ChainVerifyResult)

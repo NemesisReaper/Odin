@@ -242,6 +242,22 @@
         "title": "ChangeCreate",
         "type": "object"
       },
+      "ChangeEvidenceListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRecord"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ChangeEvidenceListResponse",
+        "type": "object"
+      },
       "ChangeListResponse": {
         "properties": {
           "items": {
@@ -281,6 +297,18 @@
             "title": "Id",
             "type": "string"
           },
+          "last_verified_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Verified At"
+          },
           "project_id": {
             "anyOf": [
               {
@@ -317,9 +345,47 @@
             "title": "Source Verified",
             "type": "boolean"
           },
+          "source_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Version"
+          },
+          "stale_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stale Reason"
+          },
+          "stale_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stale Since"
+          },
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "sync_status": {
+            "$ref": "#/components/schemas/SyncStatus",
+            "default": "unknown"
           },
           "tenant_id": {
             "format": "uuid",
@@ -359,6 +425,66 @@
           "updated_at"
         ],
         "title": "ChangeRecord",
+        "type": "object"
+      },
+      "ConnectorHealthRecord": {
+        "properties": {
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "last_error_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error At"
+          },
+          "last_event_received_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Event Received At"
+          },
+          "last_successful_refresh_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Successful Refresh At"
+          },
+          "source_type": {
+            "title": "Source Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_type"
+        ],
+        "title": "ConnectorHealthRecord",
         "type": "object"
       },
       "EvidenceCreate": {
@@ -491,6 +617,11 @@
             "title": "Access Scope",
             "type": "string"
           },
+          "access_verified": {
+            "default": true,
+            "title": "Access Verified",
+            "type": "boolean"
+          },
           "confidence": {
             "anyOf": [
               {
@@ -515,13 +646,32 @@
             "$ref": "#/components/schemas/EvidenceType"
           },
           "excerpt": {
-            "title": "Excerpt",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excerpt"
           },
           "id": {
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "last_verified_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Verified At"
           },
           "observed_at": {
             "format": "date-time",
@@ -575,6 +725,33 @@
             ],
             "title": "Source Version"
           },
+          "stale_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stale Reason"
+          },
+          "stale_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stale Since"
+          },
+          "sync_status": {
+            "$ref": "#/components/schemas/SyncStatus",
+            "default": "fresh"
+          },
           "tenant_id": {
             "format": "uuid",
             "title": "Tenant Id",
@@ -609,7 +786,6 @@
           "source_type",
           "source_external_id",
           "content_hash",
-          "excerpt",
           "observed_at",
           "valid_from",
           "evidence_type",
@@ -644,6 +820,106 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "RefreshResult": {
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/ChangeRecord"
+          },
+          "evidence_created": {
+            "title": "Evidence Created",
+            "type": "integer"
+          },
+          "evidence_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Evidence Ids",
+            "type": "array"
+          },
+          "evidence_unchanged": {
+            "title": "Evidence Unchanged",
+            "type": "integer"
+          },
+          "linked_confluence_pages_denied": {
+            "title": "Linked Confluence Pages Denied",
+            "type": "integer"
+          },
+          "linked_confluence_pages_fetched": {
+            "title": "Linked Confluence Pages Fetched",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "change",
+          "evidence_created",
+          "evidence_unchanged",
+          "linked_confluence_pages_fetched",
+          "linked_confluence_pages_denied"
+        ],
+        "title": "RefreshResult",
+        "type": "object"
+      },
+      "SyncStatus": {
+        "enum": [
+          "fresh",
+          "stale",
+          "unknown",
+          "error"
+        ],
+        "title": "SyncStatus",
+        "type": "string"
+      },
+      "SyncStatusCounts": {
+        "properties": {
+          "error": {
+            "default": 0,
+            "title": "Error",
+            "type": "integer"
+          },
+          "fresh": {
+            "default": 0,
+            "title": "Fresh",
+            "type": "integer"
+          },
+          "stale": {
+            "default": 0,
+            "title": "Stale",
+            "type": "integer"
+          },
+          "unknown": {
+            "default": 0,
+            "title": "Unknown",
+            "type": "integer"
+          }
+        },
+        "title": "SyncStatusCounts",
+        "type": "object"
+      },
+      "SyncStatusResponse": {
+        "properties": {
+          "changes": {
+            "$ref": "#/components/schemas/SyncStatusCounts"
+          },
+          "connectors": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorHealthRecord"
+            },
+            "title": "Connectors",
+            "type": "array"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/SyncStatusCounts"
+          }
+        },
+        "required": [
+          "connectors",
+          "changes",
+          "evidence"
+        ],
+        "title": "SyncStatusResponse",
         "type": "object"
       },
       "ValidationError": {
@@ -690,7 +966,7 @@
   },
   "info": {
     "title": "odin-api",
-    "version": "0.1.0"
+    "version": "0.2.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -956,6 +1232,55 @@
       }
     },
     "/v1/changes/{change_id}/evidence": {
+      "get": {
+        "description": "List Evidence for a Change with retrieval-time access re-check on excerpts.\n\nIf the caller's user token cannot confirm access to a source, the excerpt is withheld\nand only metadata is returned (`access_verified = false`).",
+        "operationId": "list_change_evidence_v1_changes__change_id__evidence_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "change_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Change Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_expired",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Expired",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeEvidenceListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Change Evidence"
+      },
       "post": {
         "description": "Attach validated Evidence (excerpt + hash only) to a Change (idempotent).",
         "operationId": "attach_evidence_v1_changes__change_id__evidence_post",
@@ -1004,6 +1329,105 @@
           }
         },
         "summary": "Attach Evidence"
+      }
+    },
+    "/v1/changes/{change_id}/sources/refresh": {
+      "post": {
+        "description": "Fetch authorized Jira + linked Confluence pages (by ID) and write versioned Evidence.",
+        "operationId": "refresh_sources_v1_changes__change_id__sources_refresh_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "change_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Change Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Refresh Sources"
+      }
+    },
+    "/v1/events/forge": {
+      "post": {
+        "description": "Fast-ack Forge Remote event receiver (< 5s): verifies FIT, dedupes, enqueues only.",
+        "operationId": "receive_forge_event_v1_events_forge_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "title": "Body",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Receive Forge Event"
+      }
+    },
+    "/v1/sync/status": {
+      "get": {
+        "description": "Connector health and counts of fresh/stale/unknown/error items for the tenant.",
+        "operationId": "sync_status_v1_sync_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Sync Status"
       }
     },
     "/v1/whoami": {

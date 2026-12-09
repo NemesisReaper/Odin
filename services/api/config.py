@@ -32,6 +32,17 @@ class Settings(BaseSettings):
     # Evidence contract: reject full-document payloads over this excerpt limit.
     evidence_max_excerpt_chars: int = 4000
 
+    # Atlassian outbound client & refresh budgets (total < 20s for 25s Forge UI limit).
+    atlassian_call_timeout_seconds: float = 5.0
+    atlassian_refresh_budget_seconds: float = 18.0
+    atlassian_max_response_bytes: int = 2 * 1024 * 1024
+    atlassian_max_retries: int = 3
+
+    # Freshness & worker settings.
+    freshness_stale_after_seconds: int = 3600
+    worker_poll_interval_seconds: float = 1.0
+    worker_reconcile_interval_seconds: float = 300.0
+
     log_level: str = "INFO"
 
 
