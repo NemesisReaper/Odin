@@ -52,6 +52,25 @@ services:
       db:
         condition: service_healthy
 
+  # Background worker running as odin_app (NOBYPASSRLS); processes event_inbox jobs and
+  # runs periodic freshness reconciliation.
+  worker:
+    image: odin-api:dev
+    command: ["python", "-m", "services.api.worker"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://odin_app:change-me-locally@db:5432/odin}
+      FORGE_APP_ID: ${FORGE_APP_ID:?set FORGE_APP_ID in .env}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      FRESHNESS_STALE_AFTER_SECONDS: ${FRESHNESS_STALE_AFTER_SECONDS:-3600}
+      WORKER_RECONCILE_INTERVAL_SECONDS: ${WORKER_RECONCILE_INTERVAL_SECONDS:-300}
+    volumes:
+      - ./services:/app/services
+      - ./packages:/app/packages
+      - ./intelligence:/app/intelligence
+    depends_on:
+      db:
+        condition: service_healthy
+
   # One-shot migration runner using the owner role (`odin`). Invoked via `make migrate`.
   migrate:
     image: odin-api:dev
