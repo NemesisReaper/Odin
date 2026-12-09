@@ -8,7 +8,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-odin}
       POSTGRES_DB: ${POSTGRES_DB:-odin}
     ports:
-      - "${DB_PORT:-5432}:5432"
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infra/docker/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
@@ -41,7 +41,7 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       EVIDENCE_MAX_EXCERPT_CHARS: ${EVIDENCE_MAX_EXCERPT_CHARS:-4000}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       # Live code for --reload; the venv lives in /opt/venv so it is not shadowed.
       - ./services:/app/services
