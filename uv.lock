@@ -615,7 +615,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "mcp", specifier = ">=1.20" },
+    { name = "mcp", specifier = "==2.3.0" },
     { name = "odin-evidence", editable = "packages/evidence" },
     { name = "odin-policy", editable = "packages/policy" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },

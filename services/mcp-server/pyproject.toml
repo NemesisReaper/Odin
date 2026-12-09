@@ -6,7 +6,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "odin-policy",
     "odin-evidence",
-    "mcp>=1.20",
+    "mcp==2.3.0",
     "uvicorn[standard]>=0.30",
     "sqlalchemy>=2.0",
     "psycopg[binary]>=3.2",

@@ -296,15 +296,52 @@ def run_demo() -> int:
         return 1
     except ApiError as exc:
         print(
-            f"[5] Agent B stale/unauthorized write via gate -> "
+            f"[5] Agent B unauthorized write via gate -> BLOCKED [{exc.code.value}]: {exc.message}"
+        )
+
+    # 5. Stale-token beat: expire Agent A's lease, Agent B acquires (higher fencing token),
+    #    then Agent A attempts a write with its OLD fencing token -> BLOCKED [stale_fencing_token].
+    with tenant_transaction(app_eng, tenant_id) as conn:
+        conn.execute(
+            text("UPDATE lease SET expires_at = :past WHERE id = :id"),
+            {"past": datetime.now(UTC) - timedelta(seconds=10), "id": UUID(lease_a["lease_id"])},
+        )
+    lease_b = acquire_leases(
+        app_eng,
+        ctx=ctx_b,
+        settings=settings,
+        repo="odin",
+        resources=["services/auth/**"],
+        ttl_seconds=300,
+        idempotency_key=f"demo-collision:b-regrant:{uuid4().hex}",
+    )
+    print(
+        f"[6] Agent A lease expired; Agent B ACQUIRED 'odin:services/auth/**' "
+        f"(fencing_token={lease_b['fencing_token']} > old {lease_a['fencing_token']})"
+    )
+    try:
+        validate_resource_write(
+            app_eng,
+            ctx=ctx_a,
+            settings=settings,
+            lease_id=UUID(lease_a["lease_id"]),
+            fencing_token=lease_a["fencing_token"],
+            repo="odin",
+            paths=["services/auth/token_refresh.py"],
+        )
+        print("[7] UNEXPECTED: Agent A stale-token write succeeded!", file=sys.stderr)
+        return 1
+    except ApiError as exc:
+        print(
+            f"[7] Agent A write with OLD fencing_token={lease_a['fencing_token']} -> "
             f"BLOCKED [{exc.code.value}]: {exc.message}"
         )
 
-    # 5. Verify tenant audit chain.
+    # 6. Verify tenant audit chain.
     with tenant_transaction(app_eng, tenant_id) as conn:
         verify = verify_chain(conn, tenant_id)
     print(
-        f"[6] Audit chain verify -> ok={verify.ok}, checked_events={verify.checked_events}, "
+        f"[8] Audit chain verify -> ok={verify.ok}, checked_events={verify.checked_events}, "
         f"broken_seq={verify.broken_seq}\n"
     )
     return 0 if verify.ok else 1

@@ -1,6 +1,6 @@
 # ContextGuard (`odin`) MCP Server Security Model
 
-*SDK verified: official `mcp==2.3.0` (`modelcontextprotocol/python-sdk`), `MCPServer` over Streamable HTTP (`/mcp`, stateless JSON responses), local-only compose service `mcp` bound to `127.0.0.1:8001` (not routed through the Forge tunnel).*
+*SDK pinned: official `mcp==2.3.0` (`modelcontextprotocol/python-sdk`, pinned exactly in `services/mcp-server/pyproject.toml` and `uv.lock`), `MCPServer` over Streamable HTTP (`/mcp`, stateless JSON responses), local-only compose service `mcp` bound to `127.0.0.1:8001` (not routed through the Forge tunnel).*
 
 ## 1. Authentication & Authorization
 
