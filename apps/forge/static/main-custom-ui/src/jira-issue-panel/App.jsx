@@ -641,6 +641,26 @@ function App() {
                 </ul>
               </div>
             )}
+
+          {decisions?.history &&
+            decisions.history.filter((h) => h.status === 'superseded').length > 0 && (
+              <details style={{ marginTop: 6, color: '#626F86' }}>
+                <summary style={{ cursor: 'pointer' }}>
+                  Superseded decisions (
+                  {decisions.history.filter((h) => h.status === 'superseded').length})
+                </summary>
+                <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+                  {decisions.history
+                    .filter((h) => h.status === 'superseded')
+                    .map((h) => (
+                      <li key={h.id}>
+                        v{h.version} · <StatusBadge status={h.verdict} /> · by{' '}
+                        <code>{h.decided_by}</code> ({h.decided_at})
+                      </li>
+                    ))}
+                </ul>
+              </details>
+            )}
         </div>
       )}
 
