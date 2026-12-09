@@ -54,17 +54,22 @@ function App() {
     evidence: [],
     auditEvents: [],
     syncStatus: null,
+    coordination: null,
     error: null,
   });
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState(null);
+  const [confirmRevokeId, setConfirmRevokeId] = useState(null);
+  const [revokingId, setRevokingId] = useState(null);
+  const [coordError, setCoordError] = useState(null);
 
   const fetchChangeDetails = useCallback(async (changeId) => {
-    const [changeRes, evRes, auditRes, syncRes] = await Promise.all([
+    const [changeRes, evRes, auditRes, syncRes, coordRes] = await Promise.all([
       invokeRemote({ path: `/v1/changes/${changeId}`, method: 'GET' }),
       invokeRemote({ path: `/v1/changes/${changeId}/evidence`, method: 'GET' }),
       invokeRemote({ path: `/v1/changes/${changeId}/audit?limit=5&offset=0`, method: 'GET' }),
       invokeRemote({ path: '/v1/sync/status', method: 'GET' }),
+      invokeRemote({ path: `/v1/changes/${changeId}/coordination`, method: 'GET' }),
     ]);
 
     return {
@@ -72,6 +77,7 @@ function App() {
       evidence: evRes.status >= 200 && evRes.status < 300 ? evRes.body?.items || [] : [],
       auditEvents: auditRes.status >= 200 && auditRes.status < 300 ? auditRes.body?.items || [] : [],
       syncStatus: syncRes.status >= 200 && syncRes.status < 300 ? syncRes.body : null,
+      coordination: coordRes.status >= 200 && coordRes.status < 300 ? coordRes.body : null,
     };
   }, []);
 
@@ -149,6 +155,7 @@ function App() {
         evidence: details.evidence,
         auditEvents: details.auditEvents,
         syncStatus: details.syncStatus,
+        coordination: details.coordination,
         error: null,
       });
     } catch (err) {
@@ -190,6 +197,7 @@ function App() {
         evidence: details.evidence,
         auditEvents: details.auditEvents,
         syncStatus: details.syncStatus,
+        coordination: details.coordination,
       }));
     } catch (err) {
       setRefreshError(classifyThrownError(err));
@@ -197,6 +205,38 @@ function App() {
       setRefreshing(false);
     }
   }, [state.change, refreshing, fetchChangeDetails]);
+
+  const handleRevokeExecution = useCallback(
+    async (executionId) => {
+      if (!state.change?.id || revokingId) return;
+      setRevokingId(executionId);
+      setCoordError(null);
+      try {
+        const res = await invokeRemote({
+          path: `/v1/executions/${executionId}/revoke`,
+          method: 'POST',
+          headers: { 'Idempotency-Key': `revoke:${executionId}:${Date.now()}` },
+          body: { reason: 'revoked_from_jira_issue_panel' },
+        });
+        if (res.status < 200 || res.status >= 300) {
+          setCoordError(extractResponseError(res));
+          return;
+        }
+        setConfirmRevokeId(null);
+        const details = await fetchChangeDetails(state.change.id);
+        setState((prev) => ({
+          ...prev,
+          auditEvents: details.auditEvents,
+          coordination: details.coordination,
+        }));
+      } catch (err) {
+        setCoordError(classifyThrownError(err));
+      } finally {
+        setRevokingId(null);
+      }
+    },
+    [state.change, revokingId, fetchChangeDetails]
+  );
 
   useEffect(() => {
     loadPanel();
@@ -226,7 +266,7 @@ function App() {
     );
   }
 
-  const { whoami, change, evidence, auditEvents, syncStatus } = state;
+  const { whoami, change, evidence, auditEvents, syncStatus, coordination } = state;
   const { tenant, app, principal } = whoami;
 
   return (
@@ -367,6 +407,124 @@ function App() {
                   {c.last_successful_refresh_at || 'never'} · last event:{' '}
                   {c.last_event_received_at || 'never'}
                   {c.last_error ? ` · last error: ${c.last_error}` : ''}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      <div style={{ fontWeight: 600, marginTop: 14, marginBottom: 6 }}>
+        Coordination (Leases &amp; Agent Executions)
+      </div>
+      {coordError && (
+        <div
+          style={{
+            padding: 8,
+            marginBottom: 8,
+            borderRadius: 3,
+            background: '#FFECEB',
+            color: '#AE2A19',
+          }}
+        >
+          <strong>Error ({coordError.code})</strong>: {coordError.message}
+        </div>
+      )}
+      {!coordination ? (
+        <div style={{ color: '#626F86', fontSize: 12 }}>Coordination data unavailable.</div>
+      ) : (
+        <div style={{ fontSize: 12 }}>
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>
+            Active / Frozen Leases ({coordination.leases.length})
+          </div>
+          {coordination.leases.length === 0 ? (
+            <div style={{ color: '#626F86', marginBottom: 6 }}>No leases on this Change.</div>
+          ) : (
+            <ul style={{ margin: '0 0 8px', paddingLeft: 18 }}>
+              {coordination.leases.map((l) => (
+                <li key={l.id} style={{ marginBottom: 3 }}>
+                  <code>{l.resource_path}</code> · <strong>{l.agent_name}</strong> ·{' '}
+                  <code>{l.status}</code> · fence <code>#{l.fencing_token}</code> · exp{' '}
+                  {l.expires_at}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>
+            Executions ({coordination.executions.length})
+          </div>
+          {coordination.executions.length === 0 ? (
+            <div style={{ color: '#626F86', marginBottom: 6 }}>No agent executions yet.</div>
+          ) : (
+            <ul style={{ margin: '0 0 8px', paddingLeft: 18 }}>
+              {coordination.executions.map((ex) => (
+                <li key={ex.id} style={{ marginBottom: 4 }}>
+                  <strong>{ex.agent_name}</strong> (v{ex.contract_version}) ·{' '}
+                  <code>{ex.status}</code>
+                  {ex.status === 'running' && (
+                    <>
+                      {' '}
+                      {confirmRevokeId === ex.id ? (
+                        <span>
+                          <button
+                            type="button"
+                            disabled={revokingId === ex.id}
+                            onClick={() => handleRevokeExecution(ex.id)}
+                            style={{
+                              marginLeft: 4,
+                              padding: '1px 6px',
+                              background: '#AE2A19',
+                              color: '#FFF',
+                              border: 'none',
+                              borderRadius: 3,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {revokingId === ex.id ? 'Revoking…' : 'Confirm Revoke'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRevokeId(null)}
+                            style={{ marginLeft: 4, padding: '1px 6px' }}
+                          >
+                            Cancel
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRevokeId(ex.id)}
+                          style={{
+                            marginLeft: 4,
+                            padding: '1px 6px',
+                            border: '1px solid #AE2A19',
+                            color: '#AE2A19',
+                            background: '#FFF',
+                            borderRadius: 3,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Revoke
+                        </button>
+                      )}
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>
+            Recent Denied Attempts ({coordination.denied_attempts.length})
+          </div>
+          {coordination.denied_attempts.length === 0 ? (
+            <div style={{ color: '#626F86' }}>No denied attempts recorded.</div>
+          ) : (
+            <ul style={{ margin: 0, paddingLeft: 18 }}>
+              {coordination.denied_attempts.slice(0, 5).map((d) => (
+                <li key={d.id} style={{ marginBottom: 3, color: '#AE2A19' }}>
+                  <code>{d.code}</code> on <code>{d.target}</code> ({d.tool}) — {d.reason}
                 </li>
               ))}
             </ul>

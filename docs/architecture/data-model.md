@@ -47,6 +47,15 @@ erDiagram
 | `event_inbox` *(0003)* | Deduplicated metadata-only inbox for Forge source-change events (`dedupe_key`, `event_type`, `source_type`, `source_external_id`, `status`, `attempts`, `payload_ref`). | `UNIQUE (tenant_id, dedupe_key)`, `IX (tenant_id, status, received_at)` |
 | `job_queue` *(0003)* | Postgres-backed async job queue (`job_type`, `status`, `payload`, `attempts`, `max_attempts`, `run_after`, `locked_at`, `locked_by`, `last_error`). Claimed via `odin_claim_next_job()` (`FOR UPDATE SKIP LOCKED`). | `IX (status, run_after, created_at)`, `IX (tenant_id, status, run_after)` |
 | `connector_health` *(0003)* | Per-tenant, per-source sync health (`last_event_received_at`, `last_successful_refresh_at`, `last_error`, `last_error_at`). | `UNIQUE (tenant_id, source_type)` |
+| `agent` *(0004)* | Registered agent identity (`name`, `owner`, `provider`, `model`, `status`, `trust_state = 'unrated'` only). | `IX (tenant_id, status)`, `IX (tenant_id, name)` |
+| `agent_capability` *(0004)* | Versioned agent capability descriptors. | `UNIQUE (tenant_id, agent_id, version)` |
+| `task_contract` *(0004)* | Immutable, versioned task contract (`contract_key`, `version`, `allowed_paths`, `prohibited_paths`, `allowed_tools`, budgets, `expires_at`, `amended_by`). Insert-only (`trg_task_contract_immutable`, no `UPDATE` grant). | `UNIQUE (tenant_id, contract_key, version)`, `IX (tenant_id, change_id)` |
+| `agent_execution` *(0004)* | Scoped execution run (`agent_id`, `change_id`, `contract_id`, `status`, `tool_calls_used`, `last_heartbeat_at`). | `IX (tenant_id, change_id, status)`, `IX (tenant_id, status, last_heartbeat_at)` |
+| `agent_credential` *(0004)* | Short-lived execution credential (`token_hash` SHA-256 only, never raw token; `expires_at`, `revoked_at`). No `DELETE` grant. | `UNIQUE (token_hash)`, `IX (tenant_id, execution_id)` |
+| `fencing_counter` *(0004)* | Per-`(tenant_id, repo)` strictly monotonic `bigint` fencing counter. | `PK (tenant_id, repo)` |
+| `lease` *(0004)* | Exclusive resource lease (`repo`, canonical `resource_path`, `owner_execution_id`, `status`: `active`/`released`/`expired`/`revoked_frozen`, `fencing_token`, `expires_at`). No `DELETE` grant. | `IX (tenant_id, repo, status, expires_at)`, `IX (tenant_id, change_id)` |
+| `policy_decision` *(0004)* | Insert-only log of policy allow/deny decisions (`execution_id`, `tool`, `target`, `decision`, `code`, `rule_id`, `trace_id`). No `UPDATE`/`DELETE` grant. | `IX (tenant_id, execution_id, created_at DESC)`, `IX (tenant_id, change_id, created_at DESC)` |
+| `approval_request` *(0004)* | Human approval gate for protected paths (`execution_id`, `resource_path`, `status`, `decided_by`, `decision_reason`). | `IX (tenant_id, execution_id, resource_path, status)` |
 
 ### `sync_status_enum` *(0003)*
 
