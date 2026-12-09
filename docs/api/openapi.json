@@ -508,6 +508,50 @@
         "title": "ChangeRecord",
         "type": "object"
       },
+      "ConditionInput": {
+        "properties": {
+          "baseline": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline"
+          },
+          "key": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "title": "Params",
+            "type": "object"
+          },
+          "required": {
+            "default": true,
+            "title": "Required",
+            "type": "boolean"
+          },
+          "type": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "type"
+        ],
+        "title": "ConditionInput",
+        "type": "object"
+      },
       "ConnectorHealthRecord": {
         "properties": {
           "last_error": {
@@ -566,6 +610,76 @@
           "source_type"
         ],
         "title": "ConnectorHealthRecord",
+        "type": "object"
+      },
+      "DecisionCreateRequest": {
+        "properties": {
+          "conditions": {
+            "items": {
+              "$ref": "#/components/schemas/ConditionInput"
+            },
+            "title": "Conditions",
+            "type": "array"
+          },
+          "rationale": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Rationale",
+            "type": "string"
+          },
+          "verdict": {
+            "enum": [
+              "go",
+              "hold",
+              "risk_accepted"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "verdict",
+          "rationale"
+        ],
+        "title": "DecisionCreateRequest",
+        "type": "object"
+      },
+      "DecisionSupersedeRequest": {
+        "properties": {
+          "conditions": {
+            "items": {
+              "$ref": "#/components/schemas/ConditionInput"
+            },
+            "title": "Conditions",
+            "type": "array"
+          },
+          "if_version": {
+            "minimum": 1.0,
+            "title": "If Version",
+            "type": "integer"
+          },
+          "rationale": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Rationale",
+            "type": "string"
+          },
+          "verdict": {
+            "enum": [
+              "go",
+              "hold",
+              "risk_accepted"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "if_version",
+          "verdict",
+          "rationale"
+        ],
+        "title": "DecisionSupersedeRequest",
         "type": "object"
       },
       "EvidenceCreate": {
@@ -1034,6 +1148,108 @@
         "title": "RefreshResult",
         "type": "object"
       },
+      "ReleaseConditionInput": {
+        "properties": {
+          "key": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "title": "Params",
+            "type": "object"
+          },
+          "required": {
+            "default": true,
+            "title": "Required",
+            "type": "boolean"
+          },
+          "type": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "type"
+        ],
+        "title": "ReleaseConditionInput",
+        "type": "object"
+      },
+      "ReleaseCreateRequest": {
+        "properties": {
+          "change_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Id"
+          },
+          "conditions": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseConditionInput"
+            },
+            "title": "Conditions",
+            "type": "array"
+          },
+          "project_key": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Key"
+          },
+          "version_label": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Version Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version_label"
+        ],
+        "title": "ReleaseCreateRequest",
+        "type": "object"
+      },
+      "ResolveReassessmentRequest": {
+        "properties": {
+          "resolution_note": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Resolution Note",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "done",
+              "dismissed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "resolution_note"
+        ],
+        "title": "ResolveReassessmentRequest",
+        "type": "object"
+      },
       "RevokeExecutionRequest": {
         "properties": {
           "reason": {
@@ -1045,6 +1261,37 @@
           }
         },
         "title": "RevokeExecutionRequest",
+        "type": "object"
+      },
+      "RollbackAnalysisRequest": {
+        "properties": {
+          "items": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Items"
+          },
+          "sql_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sql Text"
+          }
+        },
+        "title": "RollbackAnalysisRequest",
         "type": "object"
       },
       "StartExecutionRequest": {
@@ -1318,7 +1565,7 @@
   },
   "info": {
     "title": "odin-api",
-    "version": "0.3.0"
+    "version": "0.4.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -1957,6 +2204,94 @@
         "summary": "Change Coordination"
       }
     },
+    "/v1/changes/{change_id}/decisions": {
+      "get": {
+        "operationId": "get_change_decisions_v1_changes__change_id__decisions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "change_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Change Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Change Decisions V1 Changes  Change Id  Decisions Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Change Decisions"
+      },
+      "post": {
+        "operationId": "create_decision_v1_changes__change_id__decisions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "change_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Change Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Decision"
+      }
+    },
     "/v1/changes/{change_id}/evidence": {
       "get": {
         "description": "List Evidence for a Change with retrieval-time access re-check on excerpts.\n\nIf the caller's user token cannot confirm access to a source, the excerpt is withheld\nand only metadata is returned (`access_verified = false`).",
@@ -2057,6 +2392,48 @@
         "summary": "Attach Evidence"
       }
     },
+    "/v1/changes/{change_id}/releases": {
+      "get": {
+        "operationId": "list_change_releases_v1_changes__change_id__releases_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "change_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Change Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Change Releases V1 Changes  Change Id  Releases Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Change Releases"
+      }
+    },
     "/v1/changes/{change_id}/sources/refresh": {
       "post": {
         "description": "Fetch authorized Jira + linked Confluence pages (by ID) and write versioned Evidence.",
@@ -2096,6 +2473,96 @@
           }
         },
         "summary": "Refresh Sources"
+      }
+    },
+    "/v1/decisions/{decision_id}/reassess": {
+      "post": {
+        "operationId": "manual_reassess_decision_v1_decisions__decision_id__reassess_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "decision_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Decision Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Manual Reassess Decision V1 Decisions  Decision Id  Reassess Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Manual Reassess Decision"
+      }
+    },
+    "/v1/decisions/{decision_id}/supersede": {
+      "post": {
+        "operationId": "supersede_decision_v1_decisions__decision_id__supersede_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "decision_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Decision Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionSupersedeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Supersede Decision"
       }
     },
     "/v1/events/forge": {
@@ -2231,6 +2698,180 @@
           }
         },
         "summary": "Override Release Lease"
+      }
+    },
+    "/v1/reassessments/{task_id}/resolve": {
+      "post": {
+        "operationId": "resolve_reassessment_v1_reassessments__task_id__resolve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveReassessmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resolve Reassessment"
+      }
+    },
+    "/v1/releases": {
+      "post": {
+        "operationId": "create_release_v1_releases_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Release"
+      }
+    },
+    "/v1/releases/{release_id}/readiness": {
+      "get": {
+        "operationId": "get_release_readiness_v1_releases__release_id__readiness_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "release_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Release Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Release Readiness V1 Releases  Release Id  Readiness Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Release Readiness"
+      }
+    },
+    "/v1/releases/{release_id}/rollback-analysis": {
+      "post": {
+        "operationId": "analyze_release_rollback_v1_releases__release_id__rollback_analysis_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "release_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Release Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RollbackAnalysisRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Analyze Release Rollback"
       }
     },
     "/v1/sync/status": {

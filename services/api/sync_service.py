@@ -30,6 +30,7 @@ from services.api.atlassian import (
 from services.api.auth import ForgeContext
 from services.api.config import Settings
 from services.api.db import tenant_transaction
+from services.api.decisions import record_observation, reevaluate_decisions_for_change
 from services.api.errors import ApiError, ErrorCode
 from services.api.log import get_request_id, get_trace_id
 
@@ -383,6 +384,35 @@ async def refresh_change_sources(
     else:
         unchanged_count += 1
 
+    # Record structured observations for decision-drift evaluators.
+    if issue.status:
+        record_observation(
+            conn,
+            tenant_id=ctx.tenant_id,
+            source_type="jira_issue",
+            source_external_id=issue.key,
+            obs_key="jira_status",
+            observed_value={"status": issue.status},
+            source_origin="refresh",
+            source_version=issue.updated or None,
+            evidence_ids=[jira_ev_id],
+            observed_at=now,
+            recorded_by=ctx.actor_id,
+        )
+    record_observation(
+        conn,
+        tenant_id=ctx.tenant_id,
+        source_type="jira_issue",
+        source_external_id=issue.key,
+        obs_key="source_version",
+        observed_value={"source_version": issue.updated or None, "content_hash": jira_hash},
+        source_origin="refresh",
+        source_version=issue.updated or None,
+        evidence_ids=[jira_ev_id],
+        observed_at=now,
+        recorded_by=ctx.actor_id,
+    )
+
     upsert_connector_health(
         conn,
         tenant_id=ctx.tenant_id,
@@ -439,6 +469,22 @@ async def refresh_change_sources(
                 created_count += 1
             else:
                 unchanged_count += 1
+            record_observation(
+                conn,
+                tenant_id=ctx.tenant_id,
+                source_type="confluence_page",
+                source_external_id=page.id,
+                obs_key="source_version",
+                observed_value={
+                    "source_version": str(page.version_number),
+                    "content_hash": page_hash,
+                },
+                source_origin="refresh",
+                source_version=str(page.version_number),
+                evidence_ids=[ev_id],
+                observed_at=now,
+                recorded_by=ctx.actor_id,
+            )
 
         if conf_fetched > 0:
             upsert_connector_health(
@@ -502,6 +548,54 @@ async def refresh_change_sources(
         },
     )
 
+    # Refresh status of any additional Jira issues referenced by current decision conditions.
+    extra_keys = [
+        str(k)
+        for k in conn.execute(
+            text(
+                """
+                SELECT DISTINCT dc.params->>'issue_key' AS k
+                FROM decision d
+                JOIN decision_condition dc
+                  ON dc.decision_id = d.id AND dc.tenant_id = d.tenant_id
+                WHERE d.change_id = :chg AND d.status = 'current'
+                  AND dc.type = 'jira_issue_status'
+                  AND dc.params->>'issue_key' IS NOT NULL
+                """
+            ),
+            {"chg": change_id},
+        ).scalars()
+        if k and str(k) != issue.key
+    ]
+    for dep_key in extra_keys[:5]:
+        try:
+            dep_issue = await client.fetch_jira_issue(
+                api_base_url=jira_base_url,
+                issue_key=dep_key,
+                token=user_token,
+                site_url=ctx.site_url,
+                deadline=deadline,
+            )
+            if dep_issue.status:
+                record_observation(
+                    conn,
+                    tenant_id=ctx.tenant_id,
+                    source_type="jira_issue",
+                    source_external_id=dep_issue.key,
+                    obs_key="jira_status",
+                    observed_value={"status": dep_issue.status},
+                    source_origin="refresh",
+                    source_version=dep_issue.updated or None,
+                    observed_at=now,
+                    recorded_by=ctx.actor_id,
+                )
+        except ApiError:
+            pass
+
+    reevaluate_decisions_for_change(
+        conn, tenant_id=ctx.tenant_id, change_id=change_id, trigger_source="refresh"
+    )
+
     return RefreshResult(
         change=ChangeRecord.model_validate(dict(updated_change)),
         evidence_created=created_count,
@@ -525,6 +619,14 @@ def extract_event_metadata(body: dict[str, Any]) -> tuple[str, str, str, dict[st
         if not isinstance(key, str) or not key:
             return None
         fields = issue.get("fields") if isinstance(issue.get("fields"), dict) else {}
+        status_to: str | None = None
+        changelog = body.get("changelog")
+        if isinstance(changelog, dict) and isinstance(changelog.get("items"), list):
+            for ch_item in changelog["items"]:
+                if isinstance(ch_item, dict) and ch_item.get("field") == "status":
+                    to_str = ch_item.get("toString")
+                    if isinstance(to_str, str) and to_str.strip():
+                        status_to = to_str.strip()
         meta = {
             "event_type": event_type,
             "issue_key": key,
@@ -532,6 +634,7 @@ def extract_event_metadata(body: dict[str, Any]) -> tuple[str, str, str, dict[st
             "timestamp": str(body.get("timestamp") or ""),
             "updated": str(fields.get("updated") or ""),
             "jira_event_type_name": str(body.get("jiraEventTypeName") or ""),
+            "status_to": status_to,
         }
         return event_type, "jira_issue", key, meta
 
@@ -637,6 +740,8 @@ def ingest_forge_event(
         "event_type": event_type,
         "source_type": source_type,
         "source_external_id": source_external_id,
+        "status_to": meta.get("status_to"),
+        "source_version": meta.get("version") or meta.get("updated") or None,
         "trace_id": get_trace_id(),
         "request_id": get_request_id(),
     }

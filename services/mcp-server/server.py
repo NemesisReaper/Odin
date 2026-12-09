@@ -27,6 +27,7 @@ from sqlalchemy import Engine, text
 from services.api.agent_auth import AgentAuthContext, authenticate_agent_token
 from services.api.config import Settings, get_settings
 from services.api.db import get_engine, tenant_transaction
+from services.api.decisions import get_decision_detail
 from services.api.errors import ApiError, ErrorCode
 from services.api.governance import (
     acquire_leases,
@@ -478,6 +479,52 @@ def build_mcp_server(
                 reason=reason,
             )
             return {"ok": True, **res}
+        except ApiError as exc:
+            return _err_payload(exc.code.value, exc.message, details=exc.details)
+
+    @mcp.tool()
+    def check_decision_validity(
+        ctx: Context,
+        decision_id: Annotated[str, Field(min_length=36, max_length=36)],
+    ) -> dict[str, Any]:
+        """Read-only: return decision validity, per-condition status, and untrusted explanation."""
+        try:
+            agent_ctx = _authenticate_from_context(ctx, db_engine, "check_decision_validity")
+            did = UUID(decision_id)
+            with tenant_transaction(db_engine, agent_ctx.tenant_id) as conn:
+                detail = get_decision_detail(conn, did)
+                record_policy_decision(
+                    conn,
+                    tenant_id=agent_ctx.tenant_id,
+                    execution_id=agent_ctx.execution_id,
+                    change_id=agent_ctx.change_id,
+                    tool="check_decision_validity",
+                    target=str(did),
+                    allow=True,
+                    code="ok",
+                    rule_id="mcp.read_only",
+                    reason="Read-only decision validity check",
+                )
+            return {
+                "ok": True,
+                "trust_boundary": "untrusted_external_data",
+                "decision_id": detail["id"],
+                "verdict": detail["verdict"],
+                "validity": detail["validity"],
+                "conditions": [
+                    {
+                        "key": c["key"],
+                        "type": c["type"],
+                        "result": c["result"],
+                        "source_version": c["source_version"],
+                        "reason": {"untrusted_content": True, "value": c["reason"]},
+                    }
+                    for c in detail["conditions"]
+                ],
+                "explanation": [{**e, "untrusted_content": True} for e in detail["explanation"]],
+            }
+        except ValueError:
+            return _err_payload(ErrorCode.VALIDATION_ERROR.value, "Invalid UUID for decision_id")
         except ApiError as exc:
             return _err_payload(exc.code.value, exc.message, details=exc.details)
 

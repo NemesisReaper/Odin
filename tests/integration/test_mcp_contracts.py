@@ -93,6 +93,7 @@ async def test_mcp_sdk_client_all_tools_and_contracts(app_engine: Engine) -> Non
                         "get_change_context",
                         "submit_evidence",
                         "request_human_approval",
+                        "check_decision_validity",
                     }
 
                     def _parse(res) -> dict:

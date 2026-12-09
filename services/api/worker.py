@@ -26,6 +26,11 @@ from sqlalchemy.engine import Connection
 
 from services.api.config import get_settings
 from services.api.db import get_engine, tenant_transaction
+from services.api.decisions import (
+    evaluate_decision,
+    record_observation,
+    reevaluate_decisions_for_source,
+)
 from services.api.governance import freeze_execution
 from services.api.log import configure_logging
 
@@ -167,6 +172,43 @@ def _default_job_handler(
         event_type=event_type,
         trace_id=payload.get("trace_id"),
         request_id=payload.get("request_id"),
+    )
+
+    # Record verified event-payload observations ONLY (zero Atlassian API calls).
+    status_to = payload.get("status_to")
+    if source_type == "jira_issue" and isinstance(status_to, str) and status_to.strip():
+        record_observation(
+            conn,
+            tenant_id=tenant_id,
+            source_type="jira_issue",
+            source_external_id=source_external_id,
+            obs_key="jira_status",
+            observed_value={"status": status_to.strip()},
+            source_origin="event",
+            source_version=payload.get("source_version"),
+            observed_at=datetime.now(UTC),
+            recorded_by="odin-worker",
+        )
+    elif source_type == "confluence_page" and payload.get("source_version"):
+        record_observation(
+            conn,
+            tenant_id=tenant_id,
+            source_type="confluence_page",
+            source_external_id=source_external_id,
+            obs_key="source_version",
+            observed_value={"source_version": str(payload["source_version"])},
+            source_origin="event",
+            source_version=str(payload["source_version"]),
+            observed_at=datetime.now(UTC),
+            recorded_by="odin-worker",
+        )
+
+    reevaluate_decisions_for_source(
+        conn,
+        tenant_id=tenant_id,
+        source_type=source_type,
+        source_external_id=source_external_id,
+        trigger_source="event",
     )
 
     if inbox_id:
@@ -348,6 +390,16 @@ def reconcile_freshness_once(engine: Engine, *, stale_after_seconds: int) -> int
                 {"cutoff": cutoff},
             )
             total_updated += int(c_res.rowcount or 0) + int(e_res.rowcount or 0)
+            cur_decisions = conn.execute(
+                text("SELECT id FROM decision WHERE status = 'current'")
+            ).scalars()
+            for did in cur_decisions:
+                evaluate_decision(
+                    conn,
+                    tenant_id=tenant_id,
+                    decision_id=UUID(str(did)),
+                    trigger_source="schedule",
+                )
     return total_updated
 
 

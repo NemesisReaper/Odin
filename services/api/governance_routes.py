@@ -15,6 +15,7 @@ from services.api.agent_auth import AgentAuth, generate_execution_token
 from services.api.auth import ForgeAuth, get_db_engine
 from services.api.config import Settings, get_settings
 from services.api.db import tenant_transaction
+from services.api.decisions import evaluate_decision
 from services.api.errors import ApiError, ErrorCode
 from services.api.governance import (
     acquire_leases,
@@ -62,6 +63,7 @@ class TaskContractRequest(BaseModel):
             "get_change_context",
             "submit_evidence",
             "request_human_approval",
+            "check_decision_validity",
         ]
     )
     requires_approval_paths: list[str] = Field(default_factory=list)
@@ -658,7 +660,8 @@ def decide_approval(
                         decided_at = :now,
                         updated_at = :now
                     WHERE id = :id
-                    RETURNING id, change_id, execution_id, resource_path, status
+                    RETURNING id, change_id, execution_id, resource_path, status,
+                              decision_id, release_id, approval_type
                     """
                 ),
                 {
@@ -674,6 +677,14 @@ def decide_approval(
         )
         if row is None:
             raise ApiError(ErrorCode.NOT_FOUND, "Approval request not found")
+
+        if row["decision_id"] is not None:
+            evaluate_decision(
+                conn,
+                tenant_id=ctx.tenant_id,
+                decision_id=UUID(str(row["decision_id"])),
+                trigger_source="manual",
+            )
 
         _audit.record(
             conn,
