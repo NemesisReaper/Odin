@@ -1,10 +1,12 @@
 # ContextGuard (`odin`) Foundation Data Model
 
-*Migration: `infra/migrations/versions/0002_foundation.py` (PostgreSQL 16 + `pgvector`).*
+*Migrations: `0002_foundation` through `0006_site_tenancy` (PostgreSQL 16 + `pgvector`).*
 
 ## 1. Tenancy & Core Entities
 
-A **tenant** corresponds to one Forge installation, keyed uniquely by verified Forge Invocation Token (FIT) claims: `(cloud_id, installation_id, environment)`. Every table uses an internal UUID primary key (`gen_random_uuid()`); external Atlassian identifiers (`cloud_id`, `installation_id`, Jira issue keys, account IDs, etc.) are always stored in separate columns.
+A **tenant** corresponds to one Atlassian site in a Forge environment, keyed uniquely by verified Forge Invocation Token (FIT) claims: `(cloud_id, environment)` (updated from per-installation tenancy in `0006_site_tenancy`). Because Forge assigns **distinct `installationId` values per product** (e.g., Jira vs. Confluence installed on the same `odin-labs.atlassian.net` site), each product installation is stored in `tenant_installation` linked to the shared site `tenant`. Every table uses an internal UUID primary key (`gen_random_uuid()`); external Atlassian identifiers (`cloud_id`, `installation_id`, Jira issue keys, account IDs, etc.) are always stored in separate columns.
+
+> **TODO(verify) — Bitbucket workspace-only installs**: Jira and Confluence share `context.cloudId` per site, whereas Bitbucket Cloud apps are installed per workspace (`context.workspaceId`). Before adding Bitbucket connectors, verify the exact FIT claim shape for Bitbucket-only installs (whether `cloudId` is absent or distinct from Jira/Confluence) and how workspace tenants map into `tenant` / `tenant_installation`.
 
 ```mermaid
 erDiagram
@@ -32,7 +34,8 @@ erDiagram
 
 | Table | Purpose | Key Constraints & Indexes |
 | --- | --- | --- |
-| `tenant` | Forge installation identity (`cloud_id`, `installation_id`, `site_url`, `environment`, `status`). | `UNIQUE (cloud_id, installation_id, environment)` |
+| `tenant` *(0002/0006)* | Atlassian site identity (`cloud_id`, `site_url`, `environment`, `status`: `active`/`pending_deletion`/`uninstalled`). | `UNIQUE (cloud_id, environment)` |
+| `tenant_installation` *(0006)* | Per-product Forge installation mapping (`tenant_id`, `installation_id`, `product`: `jira`/`confluence`/`unknown`, `api_base_url`, `status`: `active`/`uninstalled`, `uninstalled_at`). Forced RLS; no `DELETE` for `odin_app`. | `UNIQUE (installation_id)`, `IX (tenant_id, status)` |
 | `project` | External Jira project / Confluence space reference. | `UNIQUE (tenant_id, source_type, external_id)`, `IX (tenant_id, key)` |
 | `repository` | External Bitbucket repository reference. | `UNIQUE (tenant_id, source_type, external_id)`, `IX (tenant_id, project_id)` |
 | `app_user` | Tenant-scoped user identity (`external_account_id` = Atlassian account ID). | `UNIQUE (tenant_id, external_account_id)` |
@@ -83,7 +86,7 @@ erDiagram
 | Role | Privileges | Purpose |
 | --- | --- | --- |
 | `odin` (owner) | Owns all tables and functions; runs Alembic migrations (`MIGRATION_DATABASE_URL`). | Schema migrations only. Never given to the running API container. |
-| `odin_app` (runtime) | `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`. `SELECT` on `tenant`; `SELECT, INSERT, UPDATE` on mutable tenant tables; `SELECT, INSERT` only on `audit_event`; `EXECUTE` on `odin_provision_tenant(...)`. | Exclusively used by `services/api` (`DATABASE_URL`). |
+| `odin_app` (runtime) | `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`. `SELECT` on `tenant`; `SELECT, INSERT, UPDATE` on mutable tenant tables (including `tenant_installation`, no `DELETE`); `SELECT, INSERT` only on `audit_event`; `EXECUTE` on `odin_provision_tenant(...)` and `odin_mark_installation_uninstalled(...)` (both `SECURITY DEFINER`, `SET search_path = public, pg_temp`, `REVOKE ALL FROM PUBLIC`). | Exclusively used by `services/api`, `worker`, and `mcp` (`DATABASE_URL`). |
 | `odin_audit_maint` | `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`. `SELECT, UPDATE, DELETE` on `audit_event` only; exempt from `trg_audit_event_immutable`. | Used solely by tamper-detection integration tests. |
 
 ### RLS Policy
@@ -139,4 +142,8 @@ For each tenant, `seq` starts at `1` and increments monotonically without gaps:
 - **Hash chain vs. deletion**: Because every `audit_event.hash` depends on `prev_hash` and `payload`, deleting or mutating historical rows breaks chain verification by design.
 - **No PII/secrets in audit payloads**: Keeping raw documents out of `evidence` (excerpts + hashes only) and redacting secrets before persistence minimizes erasure pressure on `audit_event`.
 - **Future GDPR / right-to-erasure design (planned)**: Use per-tenant or per-subject encryption keys (crypto-shredding) for any sensitive fields that may require erasure while keeping the structural hash chain intact, or archive-and-truncate by epoch checkpoint.
-- **TODO (tenant uninstall behavior)**: Define and implement the `avi:forge:uninstalled:app` lifecycle handler (soft-disable `tenant.status = 'uninstalled'`, grace-period retention window, key/data purge workflow, and `installationId` remapping guidance for site recovery).
+- **Per-installation uninstall lifecycle (`0006_site_tenancy`)**:
+  - Uninstalling one product (e.g., Confluence) calls `odin_mark_installation_uninstalled(tenant_id, installation_id)` to mark **only** that `tenant_installation` row as `status = 'uninstalled'` (`uninstalled_at = now()`). The site `tenant` remains `status = 'active'` as long as at least one other product installation is active.
+  - Only when **zero** `active` rows remain in `tenant_installation` for that site does `odin_mark_installation_uninstalled` transition `tenant.status` to `'pending_deletion'`.
+  - A subsequent reinstall (new `installation_id`, same `cloud_id` + `environment`) resolves to the same site `tenant`, reactivates `tenant.status = 'active'`, inserts the new `tenant_installation` row, and preserves the existing per-tenant audit chain without gaps.
+- **TODO (full uninstall & deletion flow)**: Wire the `avi:forge:uninstalled:app` lifecycle handler into `odin_mark_installation_uninstalled(...)` and implement the grace-period retention window and purge/crypto-shred workflow for `tenant.status = 'pending_deletion'` during the Marketplace-readiness pass.

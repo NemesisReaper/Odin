@@ -12,8 +12,17 @@ from uuid import UUID
 
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import DBAPIError
 
 from services.api.config import get_settings
+
+
+class InstallationTenantMismatchError(Exception):
+    """Raised when an installation_id is presented for a different site tenant."""
+
+    def __init__(self, message: str, *, existing_tenant_id: UUID | None = None) -> None:
+        super().__init__(message)
+        self.existing_tenant_id = existing_tenant_id
 
 
 @lru_cache
@@ -45,21 +54,59 @@ def provision_tenant(
     installation_id: str,
     site_url: str | None,
     environment: str,
+    product: str = "unknown",
+    api_base_url: str | None = None,
 ) -> UUID:
-    """Upsert a tenant via the SECURITY DEFINER helper and return its internal UUID."""
-    with engine.begin() as conn:
-        row = conn.execute(
-            text(
-                "SELECT odin_provision_tenant(:cloud_id, :installation_id, :site_url, :environment)"
-            ),
-            {
-                "cloud_id": cloud_id,
-                "installation_id": installation_id,
-                "site_url": site_url,
-                "environment": environment,
-            },
-        ).scalar_one()
+    """Resolve the site tenant via SECURITY DEFINER helper and upsert its installation row."""
+    try:
+        with engine.begin() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT odin_provision_tenant("
+                    ":cloud_id, :installation_id, :site_url, :environment, :product, :api_base_url"
+                    ")"
+                ),
+                {
+                    "cloud_id": cloud_id,
+                    "installation_id": installation_id,
+                    "site_url": site_url,
+                    "environment": environment,
+                    "product": product,
+                    "api_base_url": api_base_url,
+                },
+            ).scalar_one()
+    except DBAPIError as exc:
+        orig = getattr(exc, "orig", None)
+        sqlstate = getattr(orig, "sqlstate", None)
+        if sqlstate == "42501" and "already linked to a different tenant" in str(orig):
+            diag = getattr(orig, "diag", None)
+            hint = getattr(diag, "message_hint", None)
+            existing_id: UUID | None = None
+            if isinstance(hint, str):
+                try:
+                    existing_id = UUID(hint)
+                except ValueError:
+                    existing_id = None
+            raise InstallationTenantMismatchError(
+                "Installation is already linked to a different site tenant",
+                existing_tenant_id=existing_id,
+            ) from exc
+        raise
     return UUID(str(row))
+
+
+def mark_installation_uninstalled(
+    conn: Connection,
+    *,
+    tenant_id: UUID,
+    installation_id: str,
+) -> str:
+    """Mark one product installation uninstalled; returns updated tenant.status."""
+    status = conn.execute(
+        text("SELECT odin_mark_installation_uninstalled(:tenant_id, :installation_id)"),
+        {"tenant_id": tenant_id, "installation_id": installation_id},
+    ).scalar_one()
+    return str(status)
 
 
 def set_tenant_context(conn: Connection, tenant_id: UUID) -> None:

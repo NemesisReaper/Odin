@@ -85,7 +85,7 @@ def client(jwks_calls: list[str]) -> Callable[..., TestClient]:
     cache = JwksCache(transport=httpx.MockTransport(handler))
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_jwks_cache] = lambda: cache
-    app.dependency_overrides[get_tenant_provisioner] = lambda: lambda _c, _i, _s, _e: TENANT_UUID
+    app.dependency_overrides[get_tenant_provisioner] = lambda: lambda *_args, **_kwargs: TENANT_UUID
     yield TestClient(app)
     app.dependency_overrides.clear()
 

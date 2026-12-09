@@ -9,8 +9,9 @@ essentials page (https://developer.atlassian.com/platform/forge/remote/essential
   * `icLabel` present => Isolated Cloud invocation; JWKS URL comes from a template and the
     label must match ^[a-z0-9_-]{1,50}$ before being substituted.
 
-The tenant is derived ONLY from verified claims (`cloud_id` + `installation_id` +
-`environment`), provisioned on first verified request, and returned as an internal UUID.
+The tenant is derived ONLY from verified site claims (`cloud_id` + `environment`), provisioned
+on first verified request (with each product `installation_id` recorded in `tenant_installation`),
+and returned as an internal UUID.
 Any `tenant_id` supplied in query params, headers, or request body is ignored and audited.
 """
 
@@ -31,7 +32,12 @@ from odin_evidence.audit import AuditWriter
 from sqlalchemy import Engine
 
 from services.api.config import Settings, get_settings
-from services.api.db import get_engine, provision_tenant, tenant_transaction
+from services.api.db import (
+    InstallationTenantMismatchError,
+    get_engine,
+    provision_tenant,
+    tenant_transaction,
+)
 from services.api.errors import ApiError, ErrorCode
 from services.api.log import bind_log_context, get_request_id, get_trace_id
 
@@ -114,7 +120,7 @@ def get_db_engine() -> Engine:
     return get_engine()
 
 
-TenantProvisioner = Callable[[str, str, str | None, str], UUID]
+TenantProvisioner = Callable[..., UUID]
 
 
 def get_tenant_provisioner(
@@ -125,6 +131,8 @@ def get_tenant_provisioner(
         installation_id: str,
         site_url: str | None,
         environment: str,
+        product: str = "unknown",
+        api_base_url: str | None = None,
     ) -> UUID:
         return provision_tenant(
             engine,
@@ -132,6 +140,8 @@ def get_tenant_provisioner(
             installation_id=installation_id,
             site_url=site_url,
             environment=environment,
+            product=product,
+            api_base_url=api_base_url,
         )
 
     return _provision
@@ -154,6 +164,7 @@ class ForgeContext:
     site_url: str | None
     principal: str | None
     claims: dict[str, Any]
+    product: str = "unknown"
 
     @property
     def actor_type(self) -> str:
@@ -188,6 +199,36 @@ def _bearer(request: Request) -> str:
     if scheme.lower() != "bearer" or not token.strip():
         raise _unauth("Authorization header must be 'Bearer <token>'")
     return token.strip()
+
+
+def _infer_product(app: dict[str, Any], module: dict[str, Any]) -> tuple[str, str | None]:
+    api_base_url = app.get("apiBaseUrl") if isinstance(app.get("apiBaseUrl"), str) else None
+    if api_base_url:
+        lower_url = api_base_url.lower()
+        if "/ex/jira/" in lower_url:
+            return "jira", api_base_url
+        if "/ex/confluence/" in lower_url:
+            return "confluence", api_base_url
+
+    mod_type = str(module.get("type") or "").lower()
+    mod_key = str(module.get("key") or "").lower()
+    if mod_type.startswith("jira:") or "jira" in mod_key:
+        return "jira", api_base_url
+    if mod_type.startswith("confluence:") or "confluence" in mod_key:
+        return "confluence", api_base_url
+
+    installation = app.get("installation") if isinstance(app.get("installation"), dict) else {}
+    raw_contexts = installation.get("contexts")
+    if isinstance(raw_contexts, list):
+        for item in raw_contexts:
+            if not isinstance(item, dict):
+                continue
+            ari = str(item.get("contextAri") or item.get("ari") or "").lower()
+            if ":jira:" in ari:
+                return "jira", api_base_url
+            if ":confluence:" in ari:
+                return "confluence", api_base_url
+    return "unknown", api_base_url
 
 
 def _extract_cloud_id(claims: dict[str, Any], app: dict[str, Any]) -> str | None:
@@ -286,8 +327,48 @@ async def verify_forge_invocation_token(
     if not cloud_id:
         raise _unauth("Missing cloudId in verified token claims")
     environment_type = env.get("type") or "UNKNOWN"
+    product, api_base_url = _infer_product(app, module)
 
-    tenant_id = provision(cloud_id, installation_id, context.get("siteUrl"), environment_type)
+    try:
+        tenant_id = provision(
+            cloud_id,
+            installation_id,
+            context.get("siteUrl"),
+            environment_type,
+            product,
+            api_base_url,
+        )
+    except InstallationTenantMismatchError as exc:
+        if exc.existing_tenant_id is not None:
+            try:
+                with tenant_transaction(engine, exc.existing_tenant_id) as audit_conn:
+                    _audit_writer.record(
+                        audit_conn,
+                        tenant_id=exc.existing_tenant_id,
+                        actor_type="user" if claims.get("principal") else "system",
+                        actor_id=str(claims.get("principal") or installation_id),
+                        action="auth.installation_tenant_mismatch",
+                        target_type="tenant_installation",
+                        target_id=installation_id,
+                        outcome="denied",
+                        trace_id=get_trace_id(),
+                        request_id=get_request_id(),
+                        payload={
+                            "claimed_cloud_id": cloud_id,
+                            "claimed_environment": environment_type,
+                            "method": request.method,
+                            "path": request.url.path,
+                        },
+                    )
+            except Exception:  # noqa: BLE001 - still reject even if audit insert fails
+                log.warning(
+                    "failed to persist installation_tenant_mismatch audit event",
+                    extra={"fields": {"installation_id": installation_id}},
+                )
+        raise ApiError(
+            ErrorCode.PERMISSION_DENIED,
+            "Installation is already linked to a different site tenant",
+        ) from exc
 
     ctx = ForgeContext(
         tenant_id=tenant_id,
@@ -303,6 +384,7 @@ async def verify_forge_invocation_token(
         site_url=context.get("siteUrl"),
         principal=claims.get("principal"),
         claims=claims,
+        product=product,
     )
     bind_log_context(
         tenant_id=str(ctx.tenant_id),

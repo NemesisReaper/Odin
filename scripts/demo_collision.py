@@ -27,10 +27,12 @@ from sqlalchemy import Engine, create_engine, text
 
 from services.api.agent_auth import authenticate_agent_token, generate_execution_token
 from services.api.config import get_settings
-from services.api.db import provision_tenant, tenant_transaction
+from services.api.db import tenant_transaction
 from services.api.errors import ApiError
 from services.api.governance import acquire_leases, validate_resource_write
 
+DEFAULT_CLOUD_ID = "28367dde-5b10-4ac7-9898-7177f80e8ef3"
+DEFAULT_ENVIRONMENT = "DEVELOPMENT"
 DEMO_AGENTS = ("demo-agent-a", "demo-agent-b")
 _audit = AuditWriter()
 
@@ -51,104 +53,121 @@ def _owner_engine() -> Engine:
     return create_engine(url, pool_pre_ping=True)
 
 
-def _find_kan1_tenant_and_change(owner_engine: Engine, app_engine: Engine) -> tuple[UUID, UUID]:
+def _resolve_site_tenant(owner_engine: Engine, *, cloud_id: str, environment: str) -> UUID:
     with owner_engine.connect() as conn:
-        row = (
-            conn.execute(
-                text(
-                    "SELECT tenant_id, id FROM change "
-                    "WHERE source_external_id = 'KAN-1' "
-                    "ORDER BY source_verified DESC, created_at ASC LIMIT 1"
-                )
-            )
-            .mappings()
-            .first()
+        tid = conn.execute(
+            text("SELECT id FROM tenant WHERE cloud_id = :c AND environment = :e"),
+            {"c": cloud_id, "e": environment},
+        ).scalar_one_or_none()
+    if tid is None:
+        raise RuntimeError(
+            f"No tenant found for cloud_id={cloud_id!r}, environment={environment!r}. "
+            "Open KAN-1 in Jira first to provision the site tenant, or pass --cloud-id."
         )
-    if row is not None:
-        return UUID(str(row["tenant_id"])), UUID(str(row["id"]))
+    return UUID(str(tid))
 
-    # Fallback: provision a local demo tenant + KAN-1 Change if none exists yet.
-    tenant_id = provision_tenant(
-        app_engine,
-        cloud_id="demo-cloud-kan1",
-        installation_id="ari:cloud:ecosystem::installation/demo-kan1",
-        site_url="https://odin-labs.atlassian.net",
-        environment="DEVELOPMENT",
-    )
-    with tenant_transaction(app_engine, tenant_id) as conn:
+
+def _find_kan1_tenant_and_change(
+    owner_engine: Engine, *, cloud_id: str, environment: str
+) -> tuple[UUID, UUID]:
+    tenant_id = _resolve_site_tenant(owner_engine, cloud_id=cloud_id, environment=environment)
+    with owner_engine.connect() as conn:
         chg_id = conn.execute(
             text(
-                "INSERT INTO change (tenant_id, source_type, source_external_id, title) "
-                "VALUES (:t, 'jira_issue', 'KAN-1', 'Demo KAN-1 Change') "
-                "ON CONFLICT (tenant_id, source_type, source_external_id) "
-                "DO UPDATE SET updated_at = now() RETURNING id"
+                "SELECT id FROM change "
+                "WHERE tenant_id = :t AND source_external_id = 'KAN-1' "
+                "LIMIT 1"
             ),
             {"t": tenant_id},
-        ).scalar_one()
+        ).scalar_one_or_none()
+    if chg_id is None:
+        raise RuntimeError(
+            f"No KAN-1 Change found for tenant {tenant_id} (cloud_id={cloud_id!r}, "
+            f"environment={environment!r}). Open the KAN-1 panel in Jira first."
+        )
     return tenant_id, UUID(str(chg_id))
 
 
-def reset_demo() -> None:
+def reset_demo(*, cloud_id: str, environment: str) -> None:
     owner_eng = _owner_engine()
+    tenant_id = _resolve_site_tenant(owner_eng, cloud_id=cloud_id, environment=environment)
     with owner_eng.begin() as conn:
-        # Remove ONLY demo agents and their dependent leases/executions/credentials/decisions.
+        # Remove ONLY demo agents and their dependent leases/executions/credentials/decisions
+        # for the resolved site tenant.
         exec_ids = [
             row[0]
             for row in conn.execute(
                 text(
                     "SELECT e.id FROM agent_execution e "
-                    "JOIN agent a ON a.id = e.agent_id WHERE a.name = ANY(:names)"
+                    "JOIN agent a ON a.id = e.agent_id "
+                    "WHERE e.tenant_id = :t AND a.name = ANY(:names)"
                 ),
-                {"names": list(DEMO_AGENTS)},
+                {"t": tenant_id, "names": list(DEMO_AGENTS)},
             ).all()
         ]
         if exec_ids:
             conn.execute(
-                text("DELETE FROM approval_request WHERE execution_id = ANY(:eids)"),
-                {"eids": exec_ids},
+                text(
+                    "DELETE FROM approval_request "
+                    "WHERE tenant_id = :t AND execution_id = ANY(:eids)"
+                ),
+                {"t": tenant_id, "eids": exec_ids},
             )
             conn.execute(
-                text("DELETE FROM policy_decision WHERE execution_id = ANY(:eids)"),
-                {"eids": exec_ids},
+                text(
+                    "DELETE FROM policy_decision WHERE tenant_id = :t AND execution_id = ANY(:eids)"
+                ),
+                {"t": tenant_id, "eids": exec_ids},
             )
             conn.execute(
-                text("DELETE FROM lease WHERE owner_execution_id = ANY(:eids)"),
-                {"eids": exec_ids},
+                text("DELETE FROM lease WHERE tenant_id = :t AND owner_execution_id = ANY(:eids)"),
+                {"t": tenant_id, "eids": exec_ids},
             )
             conn.execute(
-                text("DELETE FROM agent_credential WHERE execution_id = ANY(:eids)"),
-                {"eids": exec_ids},
+                text(
+                    "DELETE FROM agent_credential "
+                    "WHERE tenant_id = :t AND execution_id = ANY(:eids)"
+                ),
+                {"t": tenant_id, "eids": exec_ids},
             )
             conn.execute(
-                text("DELETE FROM agent_execution WHERE id = ANY(:eids)"),
-                {"eids": exec_ids},
+                text("DELETE FROM agent_execution WHERE tenant_id = :t AND id = ANY(:eids)"),
+                {"t": tenant_id, "eids": exec_ids},
             )
         conn.execute(
             text(
-                "DELETE FROM agent_capability WHERE agent_id IN "
-                "(SELECT id FROM agent WHERE name = ANY(:names))"
+                "DELETE FROM agent_capability WHERE tenant_id = :t AND agent_id IN "
+                "(SELECT id FROM agent WHERE tenant_id = :t AND name = ANY(:names))"
             ),
-            {"names": list(DEMO_AGENTS)},
+            {"t": tenant_id, "names": list(DEMO_AGENTS)},
         )
         conn.execute(
-            text("DELETE FROM agent WHERE name = ANY(:names)"),
-            {"names": list(DEMO_AGENTS)},
+            text("DELETE FROM agent WHERE tenant_id = :t AND name = ANY(:names)"),
+            {"t": tenant_id, "names": list(DEMO_AGENTS)},
         )
         conn.execute(
-            text("DELETE FROM idempotency_key WHERE key LIKE 'demo-collision:%'"),
+            text(
+                "DELETE FROM idempotency_key WHERE tenant_id = :t AND key LIKE 'demo-collision:%'"
+            ),
+            {"t": tenant_id},
         )
-    print("demo-reset: removed demo agents, executions, credentials, leases, and policy decisions.")
+    print(
+        f"demo-reset: removed demo agents, executions, credentials, leases, and policy decisions "
+        f"for tenant {tenant_id}."
+    )
 
 
-def run_demo() -> int:
+def run_demo(*, cloud_id: str, environment: str) -> int:
     app_eng = _app_engine()
     owner_eng = _owner_engine()
     settings = get_settings()
 
-    reset_demo()
-    tenant_id, change_id = _find_kan1_tenant_and_change(owner_eng, app_eng)
+    tenant_id, change_id = _find_kan1_tenant_and_change(
+        owner_eng, cloud_id=cloud_id, environment=environment
+    )
+    reset_demo(cloud_id=cloud_id, environment=environment)
     print("\n=== ContextGuard (odin) Agent Collision Demo ===")
-    print(f"Tenant: {tenant_id}")
+    print(f"Tenant: {tenant_id} (cloud_id={cloud_id}, env={environment})")
     print(f"Change: {change_id} (KAN-1)\n")
 
     now = datetime.now(UTC)
@@ -350,11 +369,25 @@ def run_demo() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="ContextGuard collision demo")
     parser.add_argument("--reset", action="store_true", help="Remove demo agents/leases only")
+    parser.add_argument(
+        "--cloud-id",
+        default=os.environ.get("ODIN_TARGET_CLOUD_ID", DEFAULT_CLOUD_ID),
+        help="Target Atlassian site cloud_id (default: ODIN_TARGET_CLOUD_ID or odin-labs)",
+    )
+    parser.add_argument(
+        "--environment",
+        default=os.environ.get("ODIN_TARGET_ENVIRONMENT", DEFAULT_ENVIRONMENT),
+        help="Target Forge environment (default: DEVELOPMENT)",
+    )
     args = parser.parse_args()
-    if args.reset:
-        reset_demo()
-        return 0
-    return run_demo()
+    try:
+        if args.reset:
+            reset_demo(cloud_id=args.cloud_id, environment=args.environment)
+            return 0
+        return run_demo(cloud_id=args.cloud_id, environment=args.environment)
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

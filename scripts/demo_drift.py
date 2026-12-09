@@ -24,6 +24,7 @@ Idempotent and resettable (`make demo-drift-reset`). Clearly labels seeded recor
 import argparse
 import json
 import os
+import sys
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -31,7 +32,7 @@ from odin_evidence.audit import AuditWriter, verify_chain
 from sqlalchemy import Engine, create_engine, text
 
 from services.api.auth import ForgeContext
-from services.api.db import provision_tenant, tenant_transaction
+from services.api.db import tenant_transaction
 from services.api.decisions import (
     compute_readiness,
     evaluate_decision,
@@ -43,6 +44,8 @@ from services.api.decisions import (
 from services.api.sync_service import ingest_forge_event
 from services.api.worker import mark_source_stale, process_one_job
 
+DEFAULT_CLOUD_ID = "28367dde-5b10-4ac7-9898-7177f80e8ef3"
+DEFAULT_ENVIRONMENT = "DEVELOPMENT"
 SEED_TAG = "[SEEDED]"
 DEMO_PAGE_ID = "demo-auth-arch-page"
 _audit = AuditWriter()
@@ -64,54 +67,52 @@ def _owner_engine() -> Engine:
     return create_engine(url, pool_pre_ping=True)
 
 
-def _find_kan1(owner_eng: Engine, app_eng: Engine) -> tuple[UUID, UUID, str]:
+def _resolve_site_tenant(owner_eng: Engine, *, cloud_id: str, environment: str) -> UUID:
     with owner_eng.connect() as conn:
-        row = (
-            conn.execute(
-                text(
-                    "SELECT tenant_id, id FROM change "
-                    "WHERE source_external_id = 'KAN-1' "
-                    "ORDER BY source_verified DESC, created_at ASC LIMIT 1"
-                )
-            )
-            .mappings()
-            .first()
+        tid = conn.execute(
+            text("SELECT id FROM tenant WHERE cloud_id = :c AND environment = :e"),
+            {"c": cloud_id, "e": environment},
+        ).scalar_one_or_none()
+    if tid is None:
+        raise RuntimeError(
+            f"No tenant found for cloud_id={cloud_id!r}, environment={environment!r}. "
+            "Open KAN-1 in Jira first to provision the site tenant, or pass --cloud-id."
         )
-        if row is not None:
-            tid, cid = UUID(str(row["tenant_id"])), UUID(str(row["id"]))
-            page = conn.execute(
-                text(
-                    "SELECT e.source_external_id FROM evidence e "
-                    "JOIN change_evidence ce ON ce.evidence_id = e.id "
-                    "WHERE ce.change_id = :c AND e.source_type = 'confluence_page' "
-                    "AND e.valid_until IS NULL LIMIT 1"
-                ),
-                {"c": cid},
-            ).scalar_one_or_none()
-            return tid, cid, str(page or DEMO_PAGE_ID)
+    return UUID(str(tid))
 
-    tid = provision_tenant(
-        app_eng,
-        cloud_id="demo-cloud-kan1",
-        installation_id="ari:cloud:ecosystem::installation/demo-kan1",
-        site_url="https://odin-labs.atlassian.net",
-        environment="DEVELOPMENT",
-    )
-    with tenant_transaction(app_eng, tid) as conn:
+
+def _find_kan1(owner_eng: Engine, *, cloud_id: str, environment: str) -> tuple[UUID, UUID, str]:
+    tid = _resolve_site_tenant(owner_eng, cloud_id=cloud_id, environment=environment)
+    with owner_eng.connect() as conn:
         cid = conn.execute(
             text(
-                "INSERT INTO change (tenant_id, source_type, source_external_id, title) "
-                "VALUES (:t, 'jira_issue', 'KAN-1', 'Demo KAN-1 Change') "
-                "ON CONFLICT (tenant_id, source_type, source_external_id) "
-                "DO UPDATE SET updated_at = now() RETURNING id"
+                "SELECT id FROM change "
+                "WHERE tenant_id = :t AND source_external_id = 'KAN-1' "
+                "LIMIT 1"
             ),
             {"t": tid},
-        ).scalar_one()
-    return tid, UUID(str(cid)), DEMO_PAGE_ID
+        ).scalar_one_or_none()
+        if cid is None:
+            raise RuntimeError(
+                f"No KAN-1 Change found for tenant {tid} (cloud_id={cloud_id!r}, "
+                f"environment={environment!r}). Open the KAN-1 panel in Jira first."
+            )
+        page = conn.execute(
+            text(
+                "SELECT e.source_external_id FROM evidence e "
+                "JOIN change_evidence ce ON ce.evidence_id = e.id "
+                "WHERE ce.tenant_id = :t AND ce.change_id = :c "
+                "AND e.source_type = 'confluence_page' "
+                "AND e.valid_until IS NULL LIMIT 1"
+            ),
+            {"t": tid, "c": cid},
+        ).scalar_one_or_none()
+        return tid, UUID(str(cid)), str(page or DEMO_PAGE_ID)
 
 
-def reset_demo() -> None:
+def reset_demo(*, cloud_id: str, environment: str) -> None:
     owner_eng = _owner_engine()
+    tenant_id = _resolve_site_tenant(owner_eng, cloud_id=cloud_id, environment=environment)
     with owner_eng.begin() as conn:
         # Temporarily disable immutability triggers ONLY for cleaning up [SEEDED] demo rows.
         for tbl in (
@@ -127,70 +128,105 @@ def reset_demo() -> None:
         dec_ids = [
             r[0]
             for r in conn.execute(
-                text("SELECT id FROM decision WHERE rationale LIKE :pat"),
-                {"pat": f"%{SEED_TAG}%"},
+                text("SELECT id FROM decision WHERE tenant_id = :t AND rationale LIKE :pat"),
+                {"t": tenant_id, "pat": f"%{SEED_TAG}%"},
             ).all()
         ]
         if dec_ids:
             conn.execute(
-                text("DELETE FROM reassessment_task WHERE decision_id = ANY(:ids)"),
-                {"ids": dec_ids},
+                text(
+                    "DELETE FROM reassessment_task WHERE tenant_id = :t AND decision_id = ANY(:ids)"
+                ),
+                {"t": tenant_id, "ids": dec_ids},
             )
             conn.execute(
-                text("DELETE FROM condition_evaluation WHERE decision_id = ANY(:ids)"),
-                {"ids": dec_ids},
+                text(
+                    "DELETE FROM condition_evaluation "
+                    "WHERE tenant_id = :t AND decision_id = ANY(:ids)"
+                ),
+                {"t": tenant_id, "ids": dec_ids},
             )
             conn.execute(
-                text("DELETE FROM decision_validity WHERE decision_id = ANY(:ids)"),
-                {"ids": dec_ids},
+                text(
+                    "DELETE FROM decision_validity WHERE tenant_id = :t AND decision_id = ANY(:ids)"
+                ),
+                {"t": tenant_id, "ids": dec_ids},
             )
             conn.execute(
-                text("DELETE FROM decision_condition WHERE decision_id = ANY(:ids)"),
-                {"ids": dec_ids},
+                text(
+                    "DELETE FROM decision_condition "
+                    "WHERE tenant_id = :t AND decision_id = ANY(:ids)"
+                ),
+                {"t": tenant_id, "ids": dec_ids},
             )
-            conn.execute(text("DELETE FROM decision WHERE id = ANY(:ids)"), {"ids": dec_ids})
+            conn.execute(
+                text("DELETE FROM decision WHERE tenant_id = :t AND id = ANY(:ids)"),
+                {"t": tenant_id, "ids": dec_ids},
+            )
 
         rel_ids = [
             r[0]
             for r in conn.execute(
-                text("SELECT id FROM release WHERE version_label LIKE :pat"),
-                {"pat": f"%{SEED_TAG}%"},
+                text("SELECT id FROM release WHERE tenant_id = :t AND version_label LIKE :pat"),
+                {"t": tenant_id, "pat": f"%{SEED_TAG}%"},
             ).all()
         ]
         if rel_ids:
             conn.execute(
-                text("DELETE FROM approval_request WHERE release_id = ANY(:ids)"),
-                {"ids": rel_ids},
+                text(
+                    "DELETE FROM approval_request WHERE tenant_id = :t AND release_id = ANY(:ids)"
+                ),
+                {"t": tenant_id, "ids": rel_ids},
             )
             conn.execute(
-                text("DELETE FROM readiness_assessment WHERE release_id = ANY(:ids)"),
-                {"ids": rel_ids},
+                text(
+                    "DELETE FROM readiness_assessment "
+                    "WHERE tenant_id = :t AND release_id = ANY(:ids)"
+                ),
+                {"t": tenant_id, "ids": rel_ids},
             )
             conn.execute(
-                text("DELETE FROM release_condition WHERE release_id = ANY(:ids)"),
-                {"ids": rel_ids},
+                text(
+                    "DELETE FROM release_condition WHERE tenant_id = :t AND release_id = ANY(:ids)"
+                ),
+                {"t": tenant_id, "ids": rel_ids},
             )
-            conn.execute(text("DELETE FROM release WHERE id = ANY(:ids)"), {"ids": rel_ids})
+            conn.execute(
+                text("DELETE FROM release WHERE tenant_id = :t AND id = ANY(:ids)"),
+                {"t": tenant_id, "ids": rel_ids},
+            )
 
         ev_ids = [
             r[0]
             for r in conn.execute(
-                text("SELECT id FROM evidence WHERE excerpt LIKE :pat"),
-                {"pat": f"%{SEED_TAG}%"},
+                text("SELECT id FROM evidence WHERE tenant_id = :t AND excerpt LIKE :pat"),
+                {"t": tenant_id, "pat": f"%{SEED_TAG}%"},
             ).all()
         ]
         if ev_ids:
             conn.execute(
-                text("DELETE FROM change_evidence WHERE evidence_id = ANY(:ids)"),
-                {"ids": ev_ids},
+                text(
+                    "DELETE FROM change_evidence WHERE tenant_id = :t AND evidence_id = ANY(:ids)"
+                ),
+                {"t": tenant_id, "ids": ev_ids},
             )
-            conn.execute(text("DELETE FROM evidence WHERE id = ANY(:ids)"), {"ids": ev_ids})
+            conn.execute(
+                text("DELETE FROM evidence WHERE tenant_id = :t AND id = ANY(:ids)"),
+                {"t": tenant_id, "ids": ev_ids},
+            )
 
         conn.execute(
-            text("DELETE FROM source_observation WHERE recorded_by = 'demo-drift'"),
+            text(
+                "DELETE FROM source_observation WHERE tenant_id = :t AND recorded_by = 'demo-drift'"
+            ),
+            {"t": tenant_id},
         )
         conn.execute(
-            text("DELETE FROM event_inbox WHERE dedupe_key LIKE 'event:demo-drift-%'"),
+            text(
+                "DELETE FROM event_inbox "
+                "WHERE tenant_id = :t AND dedupe_key LIKE 'event:demo-drift-%'"
+            ),
+            {"t": tenant_id},
         )
 
         for tbl in (
@@ -203,7 +239,10 @@ def reset_demo() -> None:
         ):
             conn.execute(text(f"ALTER TABLE {tbl} ENABLE TRIGGER ALL"))
 
-    print("demo-drift-reset: removed seeded drift decisions, releases, observations, and evidence.")
+    print(
+        f"demo-drift-reset: removed seeded drift decisions, releases, observations, and evidence "
+        f"for tenant {tenant_id}."
+    )
 
 
 def _seed_decision(
@@ -265,15 +304,20 @@ def _seed_decision(
     return UUID(str(dec_id))
 
 
-def run_demo() -> int:
+def run_demo(*, cloud_id: str, environment: str) -> int:
     app_eng = _app_engine()
     owner_eng = _owner_engine()
-    reset_demo()
 
-    tenant_id, change_id, page_id = _find_kan1(owner_eng, app_eng)
+    tenant_id, change_id, page_id = _find_kan1(
+        owner_eng, cloud_id=cloud_id, environment=environment
+    )
+    reset_demo(cloud_id=cloud_id, environment=environment)
     now = datetime.now(UTC)
     print("\n=== ContextGuard (odin) Decision Drift & Release Readiness Demo ===")
-    print(f"Tenant: {tenant_id} | Change: {change_id} (KAN-1) | Confluence page: {page_id}\n")
+    print(
+        f"Tenant: {tenant_id} (cloud_id={cloud_id}, env={environment}) | "
+        f"Change: {change_id} (KAN-1) | Confluence page: {page_id}\n"
+    )
 
     # 1. Seed fresh passing observations & Evidence + Go decision v1.
     with tenant_transaction(app_eng, tenant_id) as conn:
@@ -382,12 +426,12 @@ def run_demo() -> int:
         tenant_id=tenant_id,
         app_id="ari:cloud:ecosystem::app/b83d664b-4008-4822-ad67-b1c690ba1fec",
         installation_id="ari:cloud:ecosystem::installation/demo",
-        environment_type="DEVELOPMENT",
+        environment_type=environment,
         environment_id=None,
-        app_version="4.1.0",
+        app_version="4.2.0",
         module_type="trigger",
         module_key="odin-confluence-events",
-        cloud_id="demo-cloud",
+        cloud_id=cloud_id,
         workspace_id=None,
         site_url="https://odin-labs.atlassian.net",
         principal=None,
@@ -529,11 +573,25 @@ def run_demo() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="ContextGuard decision drift demo")
     parser.add_argument("--reset", action="store_true")
+    parser.add_argument(
+        "--cloud-id",
+        default=os.environ.get("ODIN_TARGET_CLOUD_ID", DEFAULT_CLOUD_ID),
+        help="Target Atlassian site cloud_id (default: ODIN_TARGET_CLOUD_ID or odin-labs)",
+    )
+    parser.add_argument(
+        "--environment",
+        default=os.environ.get("ODIN_TARGET_ENVIRONMENT", DEFAULT_ENVIRONMENT),
+        help="Target Forge environment (default: DEVELOPMENT)",
+    )
     args = parser.parse_args()
-    if args.reset:
-        reset_demo()
-        return 0
-    return run_demo()
+    try:
+        if args.reset:
+            reset_demo(cloud_id=args.cloud_id, environment=args.environment)
+            return 0
+        return run_demo(cloud_id=args.cloud_id, environment=args.environment)
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
