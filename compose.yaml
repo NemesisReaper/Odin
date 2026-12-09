@@ -71,6 +71,27 @@ services:
       db:
         condition: service_healthy
 
+  # Local-only MCP server (Streamable HTTP on :8001), running as odin_app (NOBYPASSRLS).
+  # Intentionally NOT routed through the Forge tunnel.
+  mcp:
+    build:
+      context: .
+      dockerfile: infra/docker/mcp.Dockerfile
+    image: odin-mcp:dev
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://odin_app:change-me-locally@db:5432/odin}
+      FORGE_APP_ID: ${FORGE_APP_ID:?set FORGE_APP_ID in .env}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - ./services:/app/services
+      - ./packages:/app/packages
+      - ./intelligence:/app/intelligence
+    depends_on:
+      db:
+        condition: service_healthy
+
   # One-shot migration runner using the owner role (`odin`). Invoked via `make migrate`.
   migrate:
     image: odin-api:dev
