@@ -20,9 +20,19 @@ function extractResponseError(res) {
 
 const BADGE_STYLES = {
   fresh: { background: '#DCFFF1', color: '#216E4E' },
+  valid: { background: '#DCFFF1', color: '#216E4E' },
+  satisfied: { background: '#DCFFF1', color: '#216E4E' },
+  go: { background: '#DCFFF1', color: '#216E4E' },
+  reversible: { background: '#DCFFF1', color: '#216E4E' },
   stale: { background: '#FFF7D6', color: '#974F0C' },
+  potentially_stale: { background: '#FFF7D6', color: '#974F0C' },
+  risk_accepted: { background: '#FFF7D6', color: '#974F0C' },
   unknown: { background: '#F1F2F4', color: '#44546F' },
   error: { background: '#FFECEB', color: '#AE2A19' },
+  invalid: { background: '#FFECEB', color: '#AE2A19' },
+  violated: { background: '#FFECEB', color: '#AE2A19' },
+  hold: { background: '#FFECEB', color: '#AE2A19' },
+  irreversible: { background: '#FFECEB', color: '#AE2A19' },
 };
 
 function StatusBadge({ status }) {
@@ -55,6 +65,8 @@ function App() {
     auditEvents: [],
     syncStatus: null,
     coordination: null,
+    decisions: null,
+    releases: [],
     error: null,
   });
   const [refreshing, setRefreshing] = useState(false);
@@ -62,14 +74,24 @@ function App() {
   const [confirmRevokeId, setConfirmRevokeId] = useState(null);
   const [revokingId, setRevokingId] = useState(null);
   const [coordError, setCoordError] = useState(null);
+  const [decError, setDecError] = useState(null);
+  const [decBusy, setDecBusy] = useState(false);
+  const [showDecForm, setShowDecForm] = useState(false);
+  const [confirmSupersede, setConfirmSupersede] = useState(false);
+  const [formVerdict, setFormVerdict] = useState('go');
+  const [formRationale, setFormRationale] = useState('');
+  const [formCondType, setFormCondType] = useState('evidence_fresh');
+  const [formCondParam, setFormCondParam] = useState('24');
 
   const fetchChangeDetails = useCallback(async (changeId) => {
-    const [changeRes, evRes, auditRes, syncRes, coordRes] = await Promise.all([
+    const [changeRes, evRes, auditRes, syncRes, coordRes, decRes, relRes] = await Promise.all([
       invokeRemote({ path: `/v1/changes/${changeId}`, method: 'GET' }),
       invokeRemote({ path: `/v1/changes/${changeId}/evidence`, method: 'GET' }),
       invokeRemote({ path: `/v1/changes/${changeId}/audit?limit=5&offset=0`, method: 'GET' }),
       invokeRemote({ path: '/v1/sync/status', method: 'GET' }),
       invokeRemote({ path: `/v1/changes/${changeId}/coordination`, method: 'GET' }),
+      invokeRemote({ path: `/v1/changes/${changeId}/decisions`, method: 'GET' }),
+      invokeRemote({ path: `/v1/changes/${changeId}/releases`, method: 'GET' }),
     ]);
 
     return {
@@ -78,6 +100,8 @@ function App() {
       auditEvents: auditRes.status >= 200 && auditRes.status < 300 ? auditRes.body?.items || [] : [],
       syncStatus: syncRes.status >= 200 && syncRes.status < 300 ? syncRes.body : null,
       coordination: coordRes.status >= 200 && coordRes.status < 300 ? coordRes.body : null,
+      decisions: decRes.status >= 200 && decRes.status < 300 ? decRes.body : null,
+      releases: relRes.status >= 200 && relRes.status < 300 ? relRes.body?.releases || [] : [],
     };
   }, []);
 
@@ -156,6 +180,8 @@ function App() {
         auditEvents: details.auditEvents,
         syncStatus: details.syncStatus,
         coordination: details.coordination,
+        decisions: details.decisions,
+        releases: details.releases,
         error: null,
       });
     } catch (err) {
@@ -198,6 +224,8 @@ function App() {
         auditEvents: details.auditEvents,
         syncStatus: details.syncStatus,
         coordination: details.coordination,
+        decisions: details.decisions,
+        releases: details.releases,
       }));
     } catch (err) {
       setRefreshError(classifyThrownError(err));
@@ -238,6 +266,93 @@ function App() {
     [state.change, revokingId, fetchChangeDetails]
   );
 
+  const handleReassessDecision = useCallback(
+    async (decisionId) => {
+      if (!state.change?.id || decBusy) return;
+      setDecBusy(true);
+      setDecError(null);
+      try {
+        const res = await invokeRemote({
+          path: `/v1/decisions/${decisionId}/reassess`,
+          method: 'POST',
+        });
+        if (res.status < 200 || res.status >= 300) {
+          setDecError(extractResponseError(res));
+          return;
+        }
+        const details = await fetchChangeDetails(state.change.id);
+        setState((prev) => ({
+          ...prev,
+          decisions: details.decisions,
+          releases: details.releases,
+          auditEvents: details.auditEvents,
+        }));
+      } catch (err) {
+        setDecError(classifyThrownError(err));
+      } finally {
+        setDecBusy(false);
+      }
+    },
+    [state.change, decBusy, fetchChangeDetails]
+  );
+
+  const handleSubmitDecision = useCallback(
+    async (isSupersede) => {
+      if (!state.change?.id || decBusy || !formRationale.trim()) return;
+      setDecBusy(true);
+      setDecError(null);
+      try {
+        const condParams =
+          formCondType === 'evidence_fresh'
+            ? { max_age_hours: Number(formCondParam) || 24 }
+            : formCondType === 'jira_issue_status'
+              ? { issue_key: formCondParam.trim() || 'KAN-2', allowed_statuses: ['Done'] }
+              : {};
+        const conditions = [{ key: `cond_${formCondType}`, type: formCondType, params: condParams }];
+        const currentDec = state.decisions?.current;
+        const path =
+          isSupersede && currentDec
+            ? `/v1/decisions/${currentDec.id}/supersede`
+            : `/v1/changes/${state.change.id}/decisions`;
+        const payload =
+          isSupersede && currentDec
+            ? {
+                if_version: currentDec.version,
+                verdict: formVerdict,
+                rationale: formRationale.trim(),
+                conditions,
+              }
+            : { verdict: formVerdict, rationale: formRationale.trim(), conditions };
+
+        const res = await invokeRemote({
+          path,
+          method: 'POST',
+          headers: { 'Idempotency-Key': `dec:${state.change.id}:${Date.now()}` },
+          body: payload,
+        });
+        if (res.status < 200 || res.status >= 300) {
+          setDecError(extractResponseError(res));
+          return;
+        }
+        setShowDecForm(false);
+        setConfirmSupersede(false);
+        setFormRationale('');
+        const details = await fetchChangeDetails(state.change.id);
+        setState((prev) => ({
+          ...prev,
+          decisions: details.decisions,
+          releases: details.releases,
+          auditEvents: details.auditEvents,
+        }));
+      } catch (err) {
+        setDecError(classifyThrownError(err));
+      } finally {
+        setDecBusy(false);
+      }
+    },
+    [state.change, state.decisions, decBusy, formVerdict, formRationale, formCondType, formCondParam, fetchChangeDetails]
+  );
+
   useEffect(() => {
     loadPanel();
   }, [loadPanel]);
@@ -266,7 +381,9 @@ function App() {
     );
   }
 
-  const { whoami, change, evidence, auditEvents, syncStatus, coordination } = state;
+  const { whoami, change, evidence, auditEvents, syncStatus, coordination, decisions, releases } =
+    state;
+  const currentDecision = decisions?.current || null;
   const { tenant, app, principal } = whoami;
 
   return (
@@ -411,6 +528,238 @@ function App() {
               ))}
             </ul>
           )}
+        </div>
+      )}
+
+      <div style={{ fontWeight: 600, marginTop: 14, marginBottom: 6 }}>
+        Decision &amp; Drift Status
+      </div>
+      {decError && (
+        <div
+          style={{
+            padding: 8,
+            marginBottom: 8,
+            borderRadius: 3,
+            background: '#FFECEB',
+            color: '#AE2A19',
+          }}
+        >
+          <strong>Decision error ({decError.code})</strong>: {decError.message}
+        </div>
+      )}
+      {!currentDecision ? (
+        <div style={{ fontSize: 12, color: '#626F86', marginBottom: 8 }}>
+          No human decision recorded yet.{' '}
+          <button
+            type="button"
+            onClick={() => setShowDecForm((v) => !v)}
+            style={{ marginLeft: 6, padding: '2px 8px' }}
+          >
+            {showDecForm ? 'Cancel' : 'Create decision'}
+          </button>
+        </div>
+      ) : (
+        <div style={{ fontSize: 12, marginBottom: 10 }}>
+          <div style={{ marginBottom: 4 }}>
+            Verdict: <StatusBadge status={currentDecision.verdict} /> · Validity:{' '}
+            <StatusBadge status={currentDecision.validity} /> · v{currentDecision.version} by{' '}
+            <code>{currentDecision.decided_by}</code>
+          </div>
+          <div style={{ color: '#44546F', marginBottom: 6 }}>{currentDecision.rationale}</div>
+
+          <div style={{ marginBottom: 6 }}>
+            <button
+              type="button"
+              disabled={decBusy}
+              onClick={() => handleReassessDecision(currentDecision.id)}
+              style={{ padding: '2px 8px', marginRight: 6 }}
+            >
+              {decBusy ? 'Working…' : 'Reassess'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowDecForm((v) => !v);
+                setConfirmSupersede(false);
+              }}
+              style={{ padding: '2px 8px' }}
+            >
+              {showDecForm ? 'Cancel' : 'Supersede decision'}
+            </button>
+          </div>
+
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>
+            Conditions ({currentDecision.conditions.length})
+          </div>
+          <ul style={{ margin: '0 0 8px', paddingLeft: 18 }}>
+            {currentDecision.conditions.map((c) => (
+              <li key={c.id} style={{ marginBottom: 3 }}>
+                <code>{c.key}</code> ({c.type}) <StatusBadge status={c.result} /> — {c.reason || '—'}{' '}
+                <span style={{ color: '#626F86' }}>
+                  {c.source_version ? `v:${c.source_version}` : ''}{' '}
+                  {c.evaluated_at ? `· eval ${c.evaluated_at}` : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+
+          {currentDecision.explanation && currentDecision.explanation.length > 0 && (
+            <div
+              style={{
+                padding: 8,
+                marginBottom: 8,
+                borderRadius: 3,
+                background: '#FFF7D6',
+                color: '#44546F',
+              }}
+            >
+              <div style={{ fontWeight: 600, color: '#974F0C', marginBottom: 4 }}>What changed</div>
+              <ul style={{ margin: 0, paddingLeft: 18 }}>
+                {currentDecision.explanation.map((ex, i) => (
+                  <li key={i}>
+                    <strong>{ex.condition}</strong>: {ex.from || 'initial'} → <strong>{ex.to}</strong>{' '}
+                    ({ex.reason}
+                    {ex.source_version ? `, version ${ex.source_version}` : ''})
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {currentDecision.reassessment_tasks &&
+            currentDecision.reassessment_tasks.filter((t) => t.status === 'open').length > 0 && (
+              <div style={{ marginBottom: 6 }}>
+                <div style={{ fontWeight: 600, color: '#AE2A19' }}>Open Reassessment Tasks</div>
+                <ul style={{ margin: '2px 0 0', paddingLeft: 18 }}>
+                  {currentDecision.reassessment_tasks
+                    .filter((t) => t.status === 'open')
+                    .map((t) => (
+                      <li key={t.id}>
+                        {t.reason} (opened {t.opened_at})
+                      </li>
+                    ))}
+                </ul>
+              </div>
+            )}
+        </div>
+      )}
+
+      {showDecForm && (
+        <div
+          style={{
+            padding: 8,
+            marginBottom: 10,
+            border: '1px solid #DCDFE4',
+            borderRadius: 4,
+            fontSize: 12,
+          }}
+        >
+          <div style={{ fontWeight: 600, marginBottom: 6 }}>
+            {currentDecision ? `Supersede Decision v${currentDecision.version}` : 'Create Decision'}
+          </div>
+          <div style={{ marginBottom: 4 }}>
+            Verdict:{' '}
+            <select value={formVerdict} onChange={(e) => setFormVerdict(e.target.value)}>
+              <option value="go">Go</option>
+              <option value="hold">Hold</option>
+              <option value="risk_accepted">Risk Accepted</option>
+            </select>{' '}
+            Condition:{' '}
+            <select value={formCondType} onChange={(e) => setFormCondType(e.target.value)}>
+              <option value="evidence_fresh">evidence_fresh (hours)</option>
+              <option value="jira_issue_status">jira_issue_status (issue key)</option>
+              <option value="test_result_pass">test_result_pass</option>
+            </select>{' '}
+            <input
+              type="text"
+              value={formCondParam}
+              onChange={(e) => setFormCondParam(e.target.value)}
+              placeholder="24 or KAN-2"
+              style={{ width: 90 }}
+            />
+          </div>
+          <div style={{ marginBottom: 6 }}>
+            <input
+              type="text"
+              value={formRationale}
+              onChange={(e) => setFormRationale(e.target.value)}
+              placeholder="Human rationale for decision..."
+              style={{ width: '95%' }}
+            />
+          </div>
+          {currentDecision && !confirmSupersede ? (
+            <button type="button" onClick={() => setConfirmSupersede(true)}>
+              Confirm Supersede
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={decBusy || !formRationale.trim()}
+              onClick={() => handleSubmitDecision(Boolean(currentDecision))}
+            >
+              {decBusy ? 'Saving…' : currentDecision ? 'Submit New Version' : 'Save Decision'}
+            </button>
+          )}
+        </div>
+      )}
+
+      <div style={{ fontWeight: 600, marginTop: 14, marginBottom: 6 }}>
+        Release Readiness ({releases.length})
+      </div>
+      {releases.length === 0 ? (
+        <div style={{ fontSize: 12, color: '#626F86' }}>No releases attached to this Change.</div>
+      ) : (
+        <div style={{ fontSize: 12 }}>
+          {releases.map((rel) => (
+            <div
+              key={rel.release_id}
+              style={{
+                padding: 8,
+                marginBottom: 8,
+                border: '1px solid #DCDFE4',
+                borderRadius: 4,
+              }}
+            >
+              <div style={{ marginBottom: 4 }}>
+                <strong>{rel.version_label}</strong> · Ready:{' '}
+                <StatusBadge status={rel.dimensions.ready ? 'valid' : 'invalid'} /> · Blockers:{' '}
+                <strong>{rel.dimensions.blocker_count}</strong> · Unknowns:{' '}
+                <strong>{rel.dimensions.unknown_count}</strong> · Oldest obs:{' '}
+                {rel.dimensions.freshness_oldest_age_seconds != null
+                  ? `${rel.dimensions.freshness_oldest_age_seconds}s`
+                  : '—'}{' '}
+                · Confidence:{' '}
+                {rel.dimensions.evidence_confidence != null
+                  ? rel.dimensions.evidence_confidence
+                  : '—'}
+              </div>
+              {rel.rollback && (
+                <div style={{ marginBottom: 4 }}>
+                  Rollback: <StatusBadge status={rel.rollback.classification} /> (
+                  {rel.rollback.irreversible_count} irreversible, {rel.rollback.reversible_count}{' '}
+                  reversible, {rel.rollback.unknown_count} unknown)
+                </div>
+              )}
+              {rel.blockers.length > 0 && (
+                <ul style={{ margin: '2px 0', paddingLeft: 18, color: '#AE2A19' }}>
+                  {rel.blockers.map((b, i) => (
+                    <li key={i}>
+                      <strong>Blocker ({b.key})</strong>: {b.reason} [{b.source}]
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {rel.unknowns.length > 0 && (
+                <ul style={{ margin: '2px 0', paddingLeft: 18, color: '#974F0C' }}>
+                  {rel.unknowns.map((u, i) => (
+                    <li key={i}>
+                      <strong>Unknown ({u.key})</strong>: {u.reason} [{u.source}]
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ))}
         </div>
       )}
 
