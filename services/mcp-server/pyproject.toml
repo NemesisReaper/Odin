@@ -1,11 +1,17 @@
 [project]
 name = "odin-mcp-server"
 version = "0.0.0"
-description = "ContextGuard MCP server (placeholder, no tools yet)"
+description = "ContextGuard MCP server (official MCP Python SDK, Streamable HTTP)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "odin-policy",
     "odin-evidence",
+    "mcp>=1.20",
+    "uvicorn[standard]>=0.30",
+    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.2",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.4",
 ]
 
 [tool.uv]
