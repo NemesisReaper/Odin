@@ -1,9 +1,11 @@
 [project]
 name = "odin-decision-drift"
 version = "0.0.0"
-description = "ContextGuard intelligence module: decision-drift (placeholder, no logic yet)"
+description = "Deterministic decision-drift evaluators, tri-state validity, and rollback classifier"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "pydantic>=2.9",
+]
 
 [build-system]
 requires = ["hatchling"]

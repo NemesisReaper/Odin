@@ -535,6 +535,7 @@ dependencies = [
     { name = "alembic" },
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "odin-decision-drift" },
     { name = "odin-evidence" },
     { name = "odin-policy" },
     { name = "psycopg", extra = ["binary"] },
@@ -549,6 +550,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.13" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.27" },
+    { name = "odin-decision-drift", editable = "intelligence/decision-drift" },
     { name = "odin-evidence", editable = "packages/evidence" },
     { name = "odin-policy", editable = "packages/policy" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
@@ -572,6 +574,12 @@ source = { editable = "intelligence/coordination" }
 name = "odin-decision-drift"
 version = "0.0.0"
 source = { editable = "intelligence/decision-drift" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.9" }]
 
 [[package]]
 name = "odin-dependency-analysis"

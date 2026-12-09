@@ -6,6 +6,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "odin-policy",
     "odin-evidence",
+    "odin-decision-drift",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "pydantic-settings>=2.4",
@@ -24,3 +25,4 @@ package = false
 [tool.uv.sources]
 odin-policy = { workspace = true }
 odin-evidence = { workspace = true }
+odin-decision-drift = { workspace = true }
