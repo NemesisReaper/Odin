@@ -43,6 +43,15 @@ class Settings(BaseSettings):
     worker_poll_interval_seconds: float = 1.0
     worker_reconcile_interval_seconds: float = 300.0
 
+    # Agent governance settings.
+    agent_token_default_ttl_seconds: int = 1800
+    agent_token_max_ttl_seconds: int = 7200
+    lease_default_ttl_seconds: int = 300
+    lease_max_ttl_seconds: int = 900
+    execution_heartbeat_timeout_seconds: int = 300
+    anomaly_max_denials: int = 5
+    anomaly_window_seconds: int = 300
+
     log_level: str = "INFO"
 
 

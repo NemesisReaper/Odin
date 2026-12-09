@@ -23,6 +23,10 @@ class ErrorCode(StrEnum):
     SOURCE_UNAVAILABLE = "source_unavailable"
     IDEMPOTENCY_CONFLICT = "idempotency_conflict"
     VALIDATION_ERROR = "validation_error"
+    APPROVAL_REQUIRED = "approval_required"
+    BUDGET_EXCEEDED = "budget_exceeded"
+    CONTRACT_EXPIRED = "contract_expired"
+    RETRYABLE_CONFLICT = "retryable_conflict"
     # Generic codes so that every error response uses the same envelope.
     INVALID_REQUEST = "invalid_request"
     NOT_FOUND = "not_found"
@@ -38,6 +42,10 @@ STATUS_BY_CODE: dict[ErrorCode, int] = {
     ErrorCode.SOURCE_UNAVAILABLE: 503,
     ErrorCode.IDEMPOTENCY_CONFLICT: 409,
     ErrorCode.VALIDATION_ERROR: 422,
+    ErrorCode.APPROVAL_REQUIRED: 403,
+    ErrorCode.BUDGET_EXCEEDED: 429,
+    ErrorCode.CONTRACT_EXPIRED: 403,
+    ErrorCode.RETRYABLE_CONFLICT: 503,
     ErrorCode.INVALID_REQUEST: 422,
     ErrorCode.NOT_FOUND: 404,
     ErrorCode.INTERNAL: 500,
@@ -45,18 +53,33 @@ STATUS_BY_CODE: dict[ErrorCode, int] = {
 
 
 class ApiError(Exception):
-    def __init__(self, code: ErrorCode, message: str) -> None:
+    def __init__(
+        self,
+        code: ErrorCode,
+        message: str,
+        *,
+        details: dict | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.details = details
         self.status_code = STATUS_BY_CODE[code]
 
 
-def error_response(code: ErrorCode, message: str) -> JSONResponse:
+def error_response(
+    code: ErrorCode,
+    message: str,
+    *,
+    details: dict | None = None,
+) -> JSONResponse:
     headers = {"WWW-Authenticate": "Bearer"} if code is ErrorCode.UNAUTHENTICATED else None
+    err_body: dict = {"code": code.value, "message": message, "trace_id": get_trace_id()}
+    if details is not None:
+        err_body["details"] = details
     return JSONResponse(
         status_code=STATUS_BY_CODE[code],
-        content={"error": {"code": code.value, "message": message, "trace_id": get_trace_id()}},
+        content={"error": err_body},
         headers=headers,
     )
 
@@ -64,7 +87,7 @@ def error_response(code: ErrorCode, message: str) -> JSONResponse:
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, exc: ApiError) -> JSONResponse:
-        return error_response(exc.code, exc.message)
+        return error_response(exc.code, exc.message, details=exc.details)
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:

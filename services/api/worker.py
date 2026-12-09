@@ -26,6 +26,7 @@ from sqlalchemy.engine import Connection
 
 from services.api.config import get_settings
 from services.api.db import get_engine, tenant_transaction
+from services.api.governance import freeze_execution
 from services.api.log import configure_logging
 
 log = logging.getLogger("odin.worker")
@@ -350,6 +351,70 @@ def reconcile_freshness_once(engine: Engine, *, stale_after_seconds: int) -> int
     return total_updated
 
 
+def sweep_governance_once(engine: Engine, *, heartbeat_timeout_seconds: int) -> tuple[int, int]:
+    """Sweep timed-out executions (freeze leases + revoke creds) and expired leases.
+
+    Returns (timed_out_executions, expired_leases).
+    """
+    with engine.begin() as list_conn:
+        tenant_ids = [
+            UUID(str(tid))
+            for tid in list_conn.execute(
+                text("SELECT tenant_id FROM odin_list_active_tenants()")
+            ).scalars()
+        ]
+
+    now = datetime.now(UTC)
+    hb_cutoff = now - timedelta(seconds=heartbeat_timeout_seconds)
+    timed_out = 0
+    expired_leases = 0
+
+    for tenant_id in tenant_ids:
+        with tenant_transaction(engine, tenant_id) as conn:
+            stale_exec_ids = [
+                UUID(str(eid))
+                for eid in conn.execute(
+                    text(
+                        """
+                        SELECT id
+                        FROM agent_execution
+                        WHERE status = 'running' AND last_heartbeat_at < :cutoff
+                        """
+                    ),
+                    {"cutoff": hb_cutoff},
+                ).scalars()
+            ]
+            for eid in stale_exec_ids:
+                freeze_execution(
+                    conn,
+                    tenant_id=tenant_id,
+                    execution_id=eid,
+                    new_status="timed_out",
+                    reason="heartbeat_timeout",
+                    actor_type="system",
+                    actor_id="odin-worker",
+                )
+                timed_out += 1
+
+            exp_res = conn.execute(
+                text(
+                    """
+                    UPDATE lease
+                    SET status = 'expired',
+                        released_at = COALESCE(released_at, :now),
+                        release_reason = COALESCE(release_reason, 'ttl_expired'),
+                        updated_at = :now
+                    WHERE status IN ('active', 'revoked_frozen')
+                      AND expires_at <= :now
+                    """
+                ),
+                {"now": now},
+            )
+            expired_leases += int(exp_res.rowcount or 0)
+
+    return timed_out, expired_leases
+
+
 def main() -> None:
     settings = get_settings()
     configure_logging(settings.log_level)
@@ -375,9 +440,21 @@ def main() -> None:
                 updated = reconcile_freshness_once(
                     engine, stale_after_seconds=settings.freshness_stale_after_seconds
                 )
+                timed_out, expired_leases = sweep_governance_once(
+                    engine, heartbeat_timeout_seconds=settings.execution_heartbeat_timeout_seconds
+                )
                 last_reconcile = now
-                if updated:
-                    log.info("freshness reconciled", extra={"fields": {"marked_unknown": updated}})
+                if updated or timed_out or expired_leases:
+                    log.info(
+                        "periodic sweep complete",
+                        extra={
+                            "fields": {
+                                "marked_unknown": updated,
+                                "timed_out_executions": timed_out,
+                                "expired_leases": expired_leases,
+                            }
+                        },
+                    )
             if not did_work:
                 time.sleep(settings.worker_poll_interval_seconds)
         except Exception:  # noqa: BLE001 - keep worker loop alive

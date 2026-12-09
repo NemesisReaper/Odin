@@ -30,6 +30,7 @@ from services.api.auth import ForgeAuth, get_db_engine
 from services.api.config import Settings, get_settings
 from services.api.db import check_db, tenant_transaction
 from services.api.errors import ApiError, ErrorCode, install_error_handlers
+from services.api.governance_routes import router as governance_router
 from services.api.idempotency import (
     compute_request_fingerprint,
     lookup_idempotency,
@@ -50,9 +51,10 @@ from services.api.sync_service import (
 
 configure_logging(get_settings().log_level)
 
-app = FastAPI(title="odin-api", version="0.2.0", docs_url=None, redoc_url=None)
+app = FastAPI(title="odin-api", version="0.3.0", docs_url=None, redoc_url=None)
 app.add_middleware(RequestContextMiddleware)
 install_error_handlers(app)
+app.include_router(governance_router)
 
 _audit = AuditWriter()
 

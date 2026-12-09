@@ -30,7 +30,8 @@ DEFAULT_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
     # Forge OAuth headers embedded in text
     re.compile(r"(?i)\bx-forge-oauth-(?:system|user)\s*[:=]\s*\S+"),
-    # Common provider API keys (OpenAI/Stripe/GitHub/Atlassian/AWS/Slack)
+    # Common provider API keys (OpenAI/Stripe/GitHub/Atlassian/AWS/Slack/odin exec tokens)
+    re.compile(r"\bodin_exec_[A-Za-z0-9_-]{16,}\b"),
     re.compile(r"\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{12,}\b"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
