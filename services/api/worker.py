@@ -240,7 +240,6 @@ def process_one_job(
         is_dead = attempts >= max_attempts
         next_status = "dead_letter" if is_dead else "queued"
         delay = compute_job_retry_delay_seconds(attempts, base=retry_base_seconds)
-        next_run = datetime.now(UTC) + timedelta(seconds=delay)
 
         with tenant_transaction(engine, tenant_id) as conn:
             conn.execute(
@@ -248,7 +247,7 @@ def process_one_job(
                     """
                     UPDATE job_queue
                     SET status = :status,
-                        run_after = :run_after,
+                        run_after = now() + make_interval(secs => :delay),
                         last_error = :last_error,
                         updated_at = now()
                     WHERE id = :id
@@ -257,7 +256,7 @@ def process_one_job(
                 {
                     "id": job_id,
                     "status": next_status,
-                    "run_after": next_run,
+                    "delay": delay,
                     "last_error": err_msg,
                 },
             )

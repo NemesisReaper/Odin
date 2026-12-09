@@ -80,6 +80,7 @@
 
 - **Contract:** HTTP `POST` over HTTPS to the manifest-configured `endpoint` (`remote` + `route.path`).
 - **Timeout:** **5 seconds** hard timeout.
+- **Trigger `filter.ignoreSelf` limitation (verified via `forge lint` on 2026-12-09):** `filter.ignoreSelf: true` works only with Jira events (`Trigger filtering with ignoreSelf works only with Jira events`). Confluence triggers must be declared separately and filter `selfGenerated: true` in the remote handler.
 - **Status codes & redirects:** Only `2xx` counts as success. `3xx` redirects are **not followed** and are treated as errors. `401` indicates JWT (FIT) validation failure.
 - **Redelivery on non-2xx or timeout:**
   - Automatic retries with a fixed **60-second** delay per attempt, up to a maximum of **4 attempts**.

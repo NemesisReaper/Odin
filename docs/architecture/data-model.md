@@ -44,6 +44,13 @@ erDiagram
 | `assessment` | Structured evaluation attached to a `change` with `evidence_ids[]`. | `IX (tenant_id, change_id)` |
 | `idempotency_key` | Per-tenant idempotency cache (`key`, `request_fingerprint`, `response_status`, `response_body`). | `UNIQUE (tenant_id, key)` |
 | `run_provenance` | Thin provenance record for agent runs (`agent_ref`, `task_id`, `model_id`, `prompt_template_version`, `context_snapshot_ids[]`, `tool_schema_hashes`, `patch_hashes`, `environment`). | `IX (tenant_id, task_id)`, `IX (tenant_id, created_at DESC)` |
+| `event_inbox` *(0003)* | Deduplicated metadata-only inbox for Forge source-change events (`dedupe_key`, `event_type`, `source_type`, `source_external_id`, `status`, `attempts`, `payload_ref`). | `UNIQUE (tenant_id, dedupe_key)`, `IX (tenant_id, status, received_at)` |
+| `job_queue` *(0003)* | Postgres-backed async job queue (`job_type`, `status`, `payload`, `attempts`, `max_attempts`, `run_after`, `locked_at`, `locked_by`, `last_error`). Claimed via `odin_claim_next_job()` (`FOR UPDATE SKIP LOCKED`). | `IX (status, run_after, created_at)`, `IX (tenant_id, status, run_after)` |
+| `connector_health` *(0003)* | Per-tenant, per-source sync health (`last_event_received_at`, `last_successful_refresh_at`, `last_error`, `last_error_at`). | `UNIQUE (tenant_id, source_type)` |
+
+### `sync_status_enum` *(0003)*
+
+`fresh`, `stale`, `unknown`, `error` — added to `change` (with `last_verified_at`, `source_version`, `stale_reason`, `stale_since`) and `evidence` (with `last_verified_at`, `stale_reason`, `stale_since`).
 
 ### `evidence_type_enum`
 
