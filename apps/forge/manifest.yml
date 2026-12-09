@@ -16,6 +16,31 @@ modules:
   endpoint:
     - key: odin-api-endpoint
       remote: odin-backend
+      auth:
+        appUserToken:
+          enabled: true
+        appSystemToken:
+          enabled: false
+    - key: odin-events-endpoint
+      remote: odin-backend
+      route:
+        path: /v1/events/forge
+      auth:
+        appUserToken:
+          enabled: false
+        appSystemToken:
+          enabled: false
+  trigger:
+    - key: odin-jira-events
+      endpoint: odin-events-endpoint
+      events:
+        - avi:jira:updated:issue
+      filter:
+        ignoreSelf: true
+    - key: odin-confluence-events
+      endpoint: odin-events-endpoint
+      events:
+        - avi:confluence:updated:page
   function:
     - key: resolver
       handler: jira-admin-page.handler
@@ -34,6 +59,9 @@ remotes:
 permissions:
   scopes:
     - read:jira-work
+    - read:page:confluence
+    - read:confluence-content.summary
+    - read:app-user-token
   external:
     fetch:
       backend:
