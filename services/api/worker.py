@@ -24,7 +24,8 @@ from odin_evidence.redaction import redact_string
 from sqlalchemy import Engine, text
 from sqlalchemy.engine import Connection
 
-from services.api.config import get_settings
+from services.api.admin_routes import purge_tenant_data
+from services.api.config import get_settings, validate_production_settings
 from services.api.db import get_engine, tenant_transaction
 from services.api.decisions import (
     evaluate_decision,
@@ -156,6 +157,25 @@ def mark_source_stale(
 def _default_job_handler(
     conn: Connection, tenant_id: UUID, job_type: str, payload: dict[str, Any]
 ) -> None:
+    if job_type == "purge_tenant_data":
+        t_status = conn.execute(
+            text("SELECT status FROM tenant WHERE id = :t"),
+            {"t": tenant_id},
+        ).scalar_one_or_none()
+        if t_status != "pending_deletion":
+            log.info(
+                "skipping scheduled purge because tenant is no longer pending_deletion",
+                extra={"fields": {"tenant_id": str(tenant_id), "status": t_status}},
+            )
+            return
+        purge_tenant_data(
+            conn,
+            tenant_id=tenant_id,
+            requested_by=str(payload.get("requested_by") or "odin-worker"),
+            reason=str(payload.get("reason") or "grace_period_expired"),
+        )
+        return
+
     if job_type != "process_source_event":
         raise ValueError(f"Unknown job_type: {job_type}")
 
@@ -467,8 +487,25 @@ def sweep_governance_once(engine: Engine, *, heartbeat_timeout_seconds: int) -> 
     return timed_out, expired_leases
 
 
+def record_worker_heartbeat(engine: Engine, worker_id: str, *, status: str = "running") -> None:
+    """Upsert worker liveness timestamp so `/ready` can verify active worker health."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO worker_heartbeat (worker_id, last_seen_at, status)
+                VALUES (:wid, now(), :status)
+                ON CONFLICT (worker_id)
+                DO UPDATE SET last_seen_at = now(), status = EXCLUDED.status
+                """
+            ),
+            {"wid": worker_id, "status": status},
+        )
+
+
 def main() -> None:
     settings = get_settings()
+    validate_production_settings(settings)
     configure_logging(settings.log_level)
     engine = get_engine()
     worker_id = f"{socket.gethostname()}-{os.getpid()}"
@@ -483,9 +520,14 @@ def main() -> None:
 
     log.info("worker started", extra={"fields": {"worker_id": worker_id}})
     last_reconcile = 0.0
+    last_heartbeat = 0.0
 
     while running:
         try:
+            now_mono = time.monotonic()
+            if now_mono - last_heartbeat >= 15.0:
+                record_worker_heartbeat(engine, worker_id)
+                last_heartbeat = now_mono
             did_work = process_one_job(engine, worker_id)
             now = time.monotonic()
             if now - last_reconcile >= settings.worker_reconcile_interval_seconds:

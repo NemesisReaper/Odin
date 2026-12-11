@@ -40,6 +40,7 @@ from services.api.db import (
 )
 from services.api.errors import ApiError, ErrorCode
 from services.api.log import bind_log_context, get_request_id, get_trace_id
+from services.api.security import enforce_tenant_rate_limit
 
 log = logging.getLogger("odin.api.auth")
 
@@ -391,6 +392,23 @@ async def verify_forge_invocation_token(
         installation_id=ctx.installation_id,
         cloud_id=ctx.cloud_id,
     )
+
+    # Per-tenant rate limiting (stricter on mutating HTTP methods).
+    enforce_tenant_rate_limit(
+        ctx.tenant_id,
+        bucket="general",
+        limit=settings.rate_limit_per_tenant_per_minute,
+        window_seconds=60.0,
+        enabled=settings.rate_limit_enabled,
+    )
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        enforce_tenant_rate_limit(
+            ctx.tenant_id,
+            bucket="mutation",
+            limit=settings.rate_limit_mutation_per_tenant_per_minute,
+            window_seconds=60.0,
+            enabled=settings.rate_limit_enabled,
+        )
 
     spoof_sources = await _detect_spoofed_tenant_sources(request)
     if spoof_sources:

@@ -27,6 +27,9 @@ class ErrorCode(StrEnum):
     BUDGET_EXCEEDED = "budget_exceeded"
     CONTRACT_EXPIRED = "contract_expired"
     RETRYABLE_CONFLICT = "retryable_conflict"
+    RATE_LIMITED = "rate_limited"
+    PAYLOAD_TOO_LARGE = "payload_too_large"
+    REQUEST_TIMEOUT = "request_timeout"
     # Generic codes so that every error response uses the same envelope.
     INVALID_REQUEST = "invalid_request"
     NOT_FOUND = "not_found"
@@ -46,6 +49,9 @@ STATUS_BY_CODE: dict[ErrorCode, int] = {
     ErrorCode.BUDGET_EXCEEDED: 429,
     ErrorCode.CONTRACT_EXPIRED: 403,
     ErrorCode.RETRYABLE_CONFLICT: 503,
+    ErrorCode.RATE_LIMITED: 429,
+    ErrorCode.PAYLOAD_TOO_LARGE: 413,
+    ErrorCode.REQUEST_TIMEOUT: 504,
     ErrorCode.INVALID_REQUEST: 422,
     ErrorCode.NOT_FOUND: 404,
     ErrorCode.INTERNAL: 500,
@@ -72,22 +78,32 @@ def error_response(
     message: str,
     *,
     details: dict | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> JSONResponse:
-    headers = {"WWW-Authenticate": "Bearer"} if code is ErrorCode.UNAUTHENTICATED else None
+    headers: dict[str, str] = {}
+    if code is ErrorCode.UNAUTHENTICATED:
+        headers["WWW-Authenticate"] = "Bearer"
+    if extra_headers:
+        headers.update(extra_headers)
     err_body: dict = {"code": code.value, "message": message, "trace_id": get_trace_id()}
     if details is not None:
         err_body["details"] = details
     return JSONResponse(
         status_code=STATUS_BY_CODE[code],
         content={"error": err_body},
-        headers=headers,
+        headers=headers or None,
     )
 
 
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, exc: ApiError) -> JSONResponse:
-        return error_response(exc.code, exc.message, details=exc.details)
+        extra: dict[str, str] | None = None
+        if exc.code is ErrorCode.RATE_LIMITED and exc.details:
+            retry_after = exc.details.get("retry_after_seconds")
+            if retry_after is not None:
+                extra = {"Retry-After": str(retry_after)}
+        return error_response(exc.code, exc.message, details=exc.details, extra_headers=extra)
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:

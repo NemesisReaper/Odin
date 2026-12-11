@@ -25,7 +25,7 @@ from pydantic import Field
 from sqlalchemy import Engine, text
 
 from services.api.agent_auth import AgentAuthContext, authenticate_agent_token
-from services.api.config import Settings, get_settings
+from services.api.config import Settings, get_settings, validate_production_settings
 from services.api.db import get_engine, tenant_transaction
 from services.api.decisions import get_decision_detail
 from services.api.errors import ApiError, ErrorCode
@@ -43,6 +43,7 @@ from services.api.governance import (
 )
 from services.api.idempotency import compute_request_fingerprint, store_idempotency
 from services.api.log import configure_logging, get_request_id, get_trace_id
+from services.api.security import enforce_tenant_rate_limit
 
 log = logging.getLogger("odin.mcp")
 _audit = AuditWriter()
@@ -71,6 +72,14 @@ def _authenticate_from_context(
         raise ApiError(ErrorCode.UNAUTHENTICATED, "Authorization header must be 'Bearer <token>'")
 
     agent_ctx = authenticate_agent_token(engine, token.strip())
+    cfg = get_settings()
+    enforce_tenant_rate_limit(
+        agent_ctx.tenant_id,
+        bucket="mcp",
+        limit=cfg.rate_limit_mcp_per_tenant_per_minute,
+        window_seconds=60.0,
+        enabled=cfg.rate_limit_enabled,
+    )
     if agent_ctx.allowed_tools and tool_name not in agent_ctx.allowed_tools:
         with tenant_transaction(engine, agent_ctx.tenant_id) as conn:
             record_policy_decision(
@@ -537,6 +546,7 @@ def create_http_app(
     settings: Settings | None = None,
 ) -> Any:
     cfg = settings or get_settings()
+    validate_production_settings(cfg)
     configure_logging(cfg.log_level)
     mcp = build_mcp_server(engine=engine, settings=cfg)
     return mcp.streamable_http_app(

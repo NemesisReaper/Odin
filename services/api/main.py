@@ -2,7 +2,8 @@
 
 import json
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -25,9 +26,10 @@ from odin_evidence.models import (
 from sqlalchemy import Engine, text
 from sqlalchemy.engine import Connection
 
+from services.api.admin_routes import router as admin_router
 from services.api.atlassian import AtlassianClient, HttpAtlassianClient, api_base_urls_from_ctx
 from services.api.auth import ForgeAuth, get_db_engine
-from services.api.config import Settings, get_settings
+from services.api.config import Settings, get_settings, validate_production_settings
 from services.api.db import check_db, tenant_transaction
 from services.api.decision_routes import router as decision_router
 from services.api.errors import ApiError, ErrorCode, install_error_handlers
@@ -44,6 +46,7 @@ from services.api.log import (
     get_request_id,
     get_trace_id,
 )
+from services.api.security import SecurityHardeningMiddleware, enforce_tenant_rate_limit, metrics
 from services.api.sync_service import (
     get_sync_status,
     ingest_forge_event,
@@ -52,9 +55,24 @@ from services.api.sync_service import (
 
 configure_logging(get_settings().log_level)
 
-app = FastAPI(title="odin-api", version="0.4.0", docs_url=None, redoc_url=None)
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    validate_production_settings(get_settings())
+    yield
+
+
+app = FastAPI(
+    title="odin-api",
+    version="0.5.0",
+    docs_url=None,
+    redoc_url=None,
+    lifespan=_lifespan,
+)
+app.add_middleware(SecurityHardeningMiddleware)
 app.add_middleware(RequestContextMiddleware)
 install_error_handlers(app)
+app.include_router(admin_router)
 app.include_router(governance_router)
 app.include_router(decision_router)
 
@@ -327,6 +345,13 @@ async def refresh_sources(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> JSONResponse:
     """Fetch authorized Jira + linked Confluence pages (by ID) and write versioned Evidence."""
+    enforce_tenant_rate_limit(
+        ctx.tenant_id,
+        bucket="refresh",
+        limit=settings.rate_limit_refresh_per_tenant_per_hour,
+        window_seconds=3600.0,
+        enabled=settings.rate_limit_enabled,
+    )
     idem_key = require_idempotency_key(
         request, ctx=ctx, engine=engine, action="change.sources.refresh"
     )
@@ -644,4 +669,6 @@ def sync_status(conn: TenantDB) -> SyncStatusResponse:
 @app.get("/v1/audit/verify", response_model=ChainVerifyResult)
 def audit_verify(ctx: ForgeAuth, conn: TenantDB) -> ChainVerifyResult:
     """Verify the caller tenant's audit hash chain."""
-    return verify_chain(conn, ctx.tenant_id)
+    res = verify_chain(conn, ctx.tenant_id)
+    metrics.record_audit_verify_result(ok=res.ok)
+    return res

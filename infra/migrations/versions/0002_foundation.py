@@ -49,9 +49,11 @@ def _pg_literal(value: str) -> str:
 
 def upgrade() -> None:
     app_pw = _pg_literal(os.environ.get("ODIN_APP_PASSWORD", "change-me-locally"))
+    is_prod = os.environ.get("ODIN_ENV", "development").strip().lower() == "production"
     maint_pw = _pg_literal(os.environ.get("ODIN_MAINT_PASSWORD", "change-me-locally"))
 
-    # 1. Roles: odin_app (runtime, non-superuser, NOBYPASSRLS) and odin_audit_maint (tamper tests).
+    # 1. Roles: odin_app (runtime, non-superuser, NOBYPASSRLS).
+    # `odin_audit_maint` is a test-only role and is NEVER created in production.
     op.execute(
         f"""
         DO $$
@@ -63,19 +65,28 @@ def upgrade() -> None:
                 ALTER ROLE odin_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS
                     PASSWORD {app_pw};
             END IF;
-
-            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'odin_audit_maint') THEN
-                CREATE ROLE odin_audit_maint LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS
-                    PASSWORD {maint_pw};
-            ELSE
-                ALTER ROLE odin_audit_maint WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS
-                    PASSWORD {maint_pw};
-            END IF;
         END
         $$;
         """
     )
-    op.execute("GRANT USAGE ON SCHEMA public TO odin_app, odin_audit_maint;")
+    op.execute("GRANT USAGE ON SCHEMA public TO odin_app;")
+    if not is_prod:
+        op.execute(
+            f"""
+            DO $$
+            BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'odin_audit_maint') THEN
+                    CREATE ROLE odin_audit_maint LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+                        NOINHERIT NOBYPASSRLS PASSWORD {maint_pw};
+                ELSE
+                    ALTER ROLE odin_audit_maint WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+                        NOINHERIT NOBYPASSRLS PASSWORD {maint_pw};
+                END IF;
+            END
+            $$;
+            """
+        )
+        op.execute("GRANT USAGE ON SCHEMA public TO odin_audit_maint;")
 
     # 2. Evidence type enum.
     op.execute(
@@ -414,7 +425,8 @@ def upgrade() -> None:
         f"GRANT SELECT, INSERT, UPDATE ON {', '.join(MUTABLE_TENANT_TABLES)} TO odin_app;"
     )
     op.execute("GRANT SELECT, INSERT ON audit_event TO odin_app;")
-    op.execute("GRANT SELECT, UPDATE, DELETE ON audit_event TO odin_audit_maint;")
+    if not is_prod:
+        op.execute("GRANT SELECT, UPDATE, DELETE ON audit_event TO odin_audit_maint;")
     op.execute(
         "REVOKE ALL ON FUNCTION odin_provision_tenant(text, text, text, text) FROM PUBLIC;"
     )
