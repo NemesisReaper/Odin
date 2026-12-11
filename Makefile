@@ -4,7 +4,7 @@ FORGE_DIR := apps/forge
 UI_DIR := $(FORGE_DIR)/static/main-custom-ui
 FORGE_ENV ?= development
 
-.PHONY: help up down test lint migrate openapi demo-collision demo-reset demo-drift demo-drift-reset forge-build forge-deploy tunnel-url
+.PHONY: help up down test lint audit migrate openapi demo-collision demo-reset demo-drift demo-drift-reset smoke-prod prod-check build-prod-multiarch forge-build forge-deploy tunnel-url
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
@@ -21,6 +21,23 @@ test:
 lint:
 	uv run ruff check .
 	uv run ruff format --check .
+
+audit:         ## Dependency & secret audit (pip-audit, npm audit, git/repo secret scan)
+	uv export --frozen --no-hashes --no-emit-workspace --no-dev | uvx pip-audit -r /dev/stdin
+	cd $(FORGE_DIR) && npm audit --omit=dev
+	cd $(UI_DIR) && npm audit --omit=dev
+	uv run python scripts/secret_scan.py
+
+smoke-prod:    ## Smoke-test deployed endpoint: make smoke-prod PUBLIC_URL=https://...
+	PYTHONPATH=. uv run python scripts/smoke_prod.py "$(PUBLIC_URL)"
+
+prod-check:    ## Run automated production readiness checks
+	PYTHONPATH=. uv run python scripts/prod_check.py $(PROD_CHECK_ARGS)
+
+build-prod-multiarch: ## Build multi-arch (amd64+arm64) production images via docker buildx
+	docker buildx build --platform linux/amd64,linux/arm64 -f infra/docker/api.Dockerfile -t odin-api:prod .
+	docker buildx build --platform linux/amd64,linux/arm64 -f infra/docker/worker.Dockerfile -t odin-worker:prod .
+	docker buildx build --platform linux/amd64,linux/arm64 -f infra/docker/mcp.Dockerfile -t odin-mcp:prod .
 
 migrate:       ## Apply Alembic migrations using the owner role
 	docker compose --profile tools run --rm migrate

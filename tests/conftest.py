@@ -187,3 +187,11 @@ def maint_engine(test_db_ready: None) -> Engine:  # noqa: ARG001
 
 def tenant_uuid_from_str(val: str) -> UUID:
     return UUID(val)
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter_and_metrics() -> None:
+    from services.api.security import metrics, rate_limiter
+
+    rate_limiter.reset()
+    metrics.reset()

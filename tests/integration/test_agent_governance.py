@@ -34,6 +34,7 @@ def gov_client(app_engine: Engine) -> Iterator[TestClient]:
         forge_app_id=APP_ID,
         forge_jwks_url=JWKS_URL,
         jwt_leeway_seconds=0,
+        rate_limit_enabled=False,
         anomaly_max_denials=3,
         anomaly_window_seconds=300,
         _env_file=None,
