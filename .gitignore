@@ -18,8 +18,12 @@ build/
 .env
 .env.*
 !.env.example
+!.env.production.example
 
 # OS / editors
 .DS_Store
 .idea/
 .vscode/
+
+# Local encrypted backup artifacts
+/backups/

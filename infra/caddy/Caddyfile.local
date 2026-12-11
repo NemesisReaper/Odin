@@ -1,0 +1,53 @@
+# Local production-mode smoke test Caddyfile (self-signed internal TLS on localhost).
+# Used ONLY by local smoke testing; never used on the production VM.
+
+{
+	auto_https disable_redirects
+	local_certs
+}
+
+https://localhost {
+	tls internal
+
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>headers>Authorization delete
+				request>headers>X-Forge-Oauth-User delete
+				request>headers>X-Forge-Oauth-System delete
+				request>headers>X-Metrics-Token delete
+			}
+		}
+	}
+
+	request_body {
+		max_size 1MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	handle /internal/* {
+		respond "Not Found" 404
+	}
+
+	handle /mcp* {
+		respond "Not Found" 404
+	}
+
+	handle {
+		reverse_proxy api:8000 {
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 25s
+			}
+		}
+	}
+}

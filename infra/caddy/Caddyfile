@@ -1,0 +1,69 @@
+# Production Caddyfile for ContextGuard (odin).
+# Automatic HTTPS via ACME for {$PUBLIC_HOSTNAME}.
+# MCP route is OFF by default; enable only via explicit opt-in and bearer auth.
+
+{
+	email {$ACME_EMAIL}
+	servers {
+		timeouts {
+			read_body 15s
+			read_header 10s
+			write 30s
+			idle 120s
+		}
+	}
+}
+
+{$PUBLIC_HOSTNAME} {
+	# Structured access logs with sensitive headers stripped.
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>headers>Authorization delete
+				request>headers>X-Forge-Oauth-User delete
+				request>headers>X-Forge-Oauth-System delete
+				request>headers>X-Metrics-Token delete
+				request>headers>Cookie delete
+			}
+		}
+	}
+
+	# Request body cap (matches API REQUEST_MAX_BYTES = 1 MiB).
+	request_body {
+		max_size 1MB
+	}
+
+	# Strict security headers.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		-Server
+	}
+
+	# Block internal-only metrics endpoint from the public internet.
+	handle /internal/* {
+		respond "Not Found" 404
+	}
+
+	# MCP is OFF by default on the public edge.
+	# To expose MCP intentionally, start compose with `--profile mcp`, set
+	# `ENABLE_MCP_PUBLIC=true`, and configure bearer auth on the MCP server.
+	handle /mcp* {
+		respond "Not Found" 404
+	}
+
+	# Reverse proxy to the FastAPI backend over the private compose network.
+	handle {
+		reverse_proxy api:8000 {
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 25s
+			}
+		}
+	}
+}

@@ -1,0 +1,17 @@
+[Unit]
+Description=ContextGuard (odin) Production Stack
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/odin
+EnvironmentFile=/etc/odin/odin.env
+ExecStart=/usr/bin/docker compose --env-file /etc/odin/odin.env -f compose.prod.yaml up -d --remove-orphans
+ExecStop=/usr/bin/docker compose --env-file /etc/odin/odin.env -f compose.prod.yaml stop
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

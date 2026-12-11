@@ -1,0 +1,167 @@
+# Production Docker Compose stack for ContextGuard (odin).
+# Target: 1 Linux VM (~2 OCPU / 12 GB RAM, arm64 or amd64).
+# Security invariant: ONLY Caddy publishes ports (80, 443). db, api, worker, and mcp
+# publish NOTHING to the host and are reachable only on the private compose network.
+
+name: odin-prod
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-odin}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/docker/init-prod.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 4G
+
+  api:
+    build:
+      context: .
+      dockerfile: infra/docker/api.Dockerfile
+    image: odin-api:prod
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      ODIN_ENV: production
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL with odin_app role}
+      FORGE_APP_ID: ${FORGE_APP_ID:?set FORGE_APP_ID}
+      FORGE_JWKS_URL: ${FORGE_JWKS_URL:-https://forge.cdn.prod.atlassian-dev.net/.well-known/jwks.json}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
+      METRICS_TOKEN: ${METRICS_TOKEN:?set METRICS_TOKEN}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      EVIDENCE_MAX_EXCERPT_CHARS: ${EVIDENCE_MAX_EXCERPT_CHARS:-4000}
+      RATE_LIMIT_PER_IP_PER_MINUTE: ${RATE_LIMIT_PER_IP_PER_MINUTE:-120}
+      RATE_LIMIT_PER_TENANT_PER_MINUTE: ${RATE_LIMIT_PER_TENANT_PER_MINUTE:-180}
+      RATE_LIMIT_MUTATION_PER_TENANT_PER_MINUTE: ${RATE_LIMIT_MUTATION_PER_TENANT_PER_MINUTE:-60}
+      RATE_LIMIT_REFRESH_PER_TENANT_PER_HOUR: ${RATE_LIMIT_REFRESH_PER_TENANT_PER_HOUR:-60}
+      DELETION_GRACE_PERIOD_DAYS: ${DELETION_GRACE_PERIOD_DAYS:-30}
+    depends_on:
+      db:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 2G
+
+  worker:
+    build:
+      context: .
+      dockerfile: infra/docker/worker.Dockerfile
+    image: odin-worker:prod
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      ODIN_ENV: production
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL with odin_app role}
+      FORGE_APP_ID: ${FORGE_APP_ID:?set FORGE_APP_ID}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
+      METRICS_TOKEN: ${METRICS_TOKEN:?set METRICS_TOKEN}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      FRESHNESS_STALE_AFTER_SECONDS: ${FRESHNESS_STALE_AFTER_SECONDS:-3600}
+      WORKER_RECONCILE_INTERVAL_SECONDS: ${WORKER_RECONCILE_INTERVAL_SECONDS:-300}
+      DELETION_GRACE_PERIOD_DAYS: ${DELETION_GRACE_PERIOD_DAYS:-30}
+    depends_on:
+      db:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.3"
+          memory: 1G
+
+  # Optional MCP server; OFF by default. Enable only with `--profile mcp`.
+  mcp:
+    profiles: ["mcp"]
+    build:
+      context: .
+      dockerfile: infra/docker/mcp.Dockerfile
+    image: odin-mcp:prod
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      ODIN_ENV: production
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL with odin_app role}
+      FORGE_APP_ID: ${FORGE_APP_ID:?set FORGE_APP_ID}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
+      METRICS_TOKEN: ${METRICS_TOKEN:?set METRICS_TOKEN}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      db:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 1G
+
+  # One-shot migration runner using the owner role (`odin`). Never runs continuously.
+  migrate:
+    profiles: ["tools"]
+    image: odin-api:prod
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    command: ["alembic", "-c", "infra/migrations/alembic.ini", "upgrade", "head"]
+    environment:
+      ODIN_ENV: production
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?set MIGRATION_DATABASE_URL}
+      ODIN_APP_PASSWORD: ${ODIN_APP_PASSWORD:?set ODIN_APP_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Public edge reverse proxy with automatic HTTPS. ONLY service publishing host ports.
+  caddy:
+    image: caddy:2.9.1-alpine
+    restart: unless-stopped
+    ports:
+      - "${CADDY_HTTP_PORT:-80}:80"
+      - "${CADDY_HTTPS_PORT:-443}:443"
+    environment:
+      PUBLIC_HOSTNAME: ${PUBLIC_HOSTNAME:?set PUBLIC_HOSTNAME}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL}
+    volumes:
+      - ${CADDYFILE_PATH:-./infra/caddy/Caddyfile}:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.2"
+          memory: 512M
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
