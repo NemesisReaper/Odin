@@ -82,6 +82,9 @@ function App() {
   const [formRationale, setFormRationale] = useState('');
   const [formCondType, setFormCondType] = useState('evidence_fresh');
   const [formCondParam, setFormCondParam] = useState('24');
+  const [sampleBusy, setSampleBusy] = useState(false);
+  const [sampleMsg, setSampleMsg] = useState(null);
+  const [sampleErr, setSampleErr] = useState(null);
 
   const fetchChangeDetails = useCallback(async (changeId) => {
     const [changeRes, evRes, auditRes, syncRes, coordRes, decRes, relRes] = await Promise.all([
@@ -357,6 +360,38 @@ function App() {
     loadPanel();
   }, [loadPanel]);
 
+  const handleSampleData = async (action) => {
+    setSampleBusy(true);
+    setSampleErr(null);
+    setSampleMsg(null);
+    try {
+      const res = await invokeRemote({
+        path: '/v1/admin/sample-data',
+        method: action === 'load' ? 'POST' : 'DELETE',
+        headers: {
+          'Idempotency-Key': `sample-${action}-${state.whoami?.tenant?.id || 'site'}-${Date.now()}`,
+        },
+      });
+      if (res.status < 200 || res.status >= 300) {
+        setSampleErr(extractResponseError(res));
+      } else {
+        setSampleMsg(
+          action === 'load'
+            ? 'Sample onboarding records [SAMPLE] loaded (idempotent, clearly labelled).'
+            : 'Sample onboarding records [SAMPLE] removed.'
+        );
+        if (state.change?.id) {
+          const details = await fetchChangeDetails(state.change.id);
+          setState((prev) => ({ ...prev, ...details }));
+        }
+      }
+    } catch (err) {
+      setSampleErr(classifyThrownError(err));
+    } finally {
+      setSampleBusy(false);
+    }
+  };
+
   if (state.status === 'loading') {
     return <div style={{ padding: 12 }}>Loading ContextGuard change &amp; tenant context...</div>;
   }
@@ -385,9 +420,56 @@ function App() {
     state;
   const currentDecision = decisions?.current || null;
   const { tenant, app, principal } = whoami;
+  const hasRefreshed = Boolean(change?.source_verified || evidence.length > 0);
+  const hasDecision = Boolean(currentDecision);
+  const hasAgent = Boolean((coordination?.executions || []).length > 0);
+  const showChecklist = !hasRefreshed || !hasDecision || !hasAgent;
 
   return (
     <div style={{ padding: 12, fontFamily: 'inherit', fontSize: 13 }}>
+      {showChecklist && (
+        <div
+          style={{
+            padding: 10,
+            marginBottom: 10,
+            borderRadius: 4,
+            border: '1px solid #B3D4FF',
+            background: '#E9F2FF',
+          }}
+        >
+          <div style={{ fontWeight: 600, marginBottom: 6 }}>First-run checklist</div>
+          <ul style={{ margin: '0 0 8px', paddingLeft: 18, lineHeight: 1.6 }}>
+            <li>{hasRefreshed ? '✅' : '⬜'} 1. Refresh sources (verify Jira issue &amp; linked Confluence pages)</li>
+            <li>{hasDecision ? '✅' : '⬜'} 2. Create a Go / Hold / Risk Accepted decision with conditions</li>
+            <li>{hasAgent ? '✅' : '⬜'} 3. Register an agent &amp; connect over MCP (see User Guide)</li>
+          </ul>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              disabled={sampleBusy}
+              onClick={() => handleSampleData('load')}
+              style={{ padding: '3px 8px', fontSize: 12, cursor: 'pointer' }}
+            >
+              {sampleBusy ? 'Working…' : 'Load sample data [SAMPLE]'}
+            </button>
+            <button
+              type="button"
+              disabled={sampleBusy}
+              onClick={() => handleSampleData('remove')}
+              style={{ padding: '3px 8px', fontSize: 12, cursor: 'pointer' }}
+            >
+              Remove sample data
+            </button>
+          </div>
+          {sampleMsg && <div style={{ marginTop: 6, fontSize: 12, color: '#216E4E' }}>{sampleMsg}</div>}
+          {sampleErr && (
+            <div style={{ marginTop: 6, fontSize: 12, color: '#AE2A19' }}>
+              Error <code>{sampleErr.code}</code>: {sampleErr.message}
+            </div>
+          )}
+        </div>
+      )}
+
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
         <div style={{ fontWeight: 600 }}>ContextGuard (odin) — Change Record</div>
         <button
