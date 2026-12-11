@@ -44,6 +44,8 @@ https://localhost {
 
 	handle {
 		reverse_proxy api:8000 {
+			header_up -X-Forwarded-For
+			header_up X-Forwarded-For {remote_host}
 			transport http {
 				dial_timeout 5s
 				response_header_timeout 25s

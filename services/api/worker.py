@@ -24,7 +24,7 @@ from odin_evidence.redaction import redact_string
 from sqlalchemy import Engine, text
 from sqlalchemy.engine import Connection
 
-from services.api.admin_routes import purge_tenant_data
+from services.api.admin_routes import handle_installation_uninstall, purge_tenant_data
 from services.api.config import get_settings, validate_production_settings
 from services.api.db import get_engine, tenant_transaction
 from services.api.decisions import (
@@ -157,6 +157,19 @@ def mark_source_stale(
 def _default_job_handler(
     conn: Connection, tenant_id: UUID, job_type: str, payload: dict[str, Any]
 ) -> None:
+    if job_type == "handle_pre_uninstall":
+        handle_installation_uninstall(
+            conn,
+            tenant_id=tenant_id,
+            installation_id=str(payload["installation_id"]),
+            actor_type=str(payload.get("actor_type") or "system"),
+            actor_id=str(payload.get("actor_id") or payload["installation_id"]),
+            grace_period_days=int(payload.get("grace_period_days", 30)),
+            trace_id=payload.get("trace_id"),
+            request_id=payload.get("request_id"),
+        )
+        return
+
     if job_type == "purge_tenant_data":
         t_status = conn.execute(
             text("SELECT status FROM tenant WHERE id = :t"),

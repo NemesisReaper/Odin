@@ -1,0 +1,30 @@
+diff --git a/apps/forge/manifest.yml b/apps/forge/manifest.yml
+index 0000000..1111111 100644
+--- a/apps/forge/manifest.yml
++++ b/apps/forge/manifest.yml
+@@ -13,6 +13,9 @@ modules:
+       viewportSize: medium
+       title: Issue panel
+       icon: https://developer.atlassian.com/platform/forge/images/issue-panel-icon.svg
++  preUninstall:
++    - key: odin-pre-uninstall
++      endpoint: odin-uninstall-endpoint
+   endpoint:
+     - key: odin-api-endpoint
+       remote: odin-backend
+@@ -30,6 +33,15 @@ modules:
+           enabled: false
+         appSystemToken:
+           enabled: false
++    - key: odin-uninstall-endpoint
++      remote: odin-backend
++      route:
++        path: /v1/lifecycle/pre-uninstall
++      auth:
++        appUserToken:
++          enabled: false
++        appSystemToken:
++          enabled: false
+   trigger:
+     - key: odin-jira-events
+       endpoint: odin-events-endpoint

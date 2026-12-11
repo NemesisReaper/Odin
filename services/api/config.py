@@ -89,17 +89,28 @@ class Settings(BaseSettings):
     anomaly_window_seconds: int = 300
 
     # Rate limits, request caps & timeouts.
+    # Authenticated Forge traffic is keyed by verified tenant + principal (NOT source IP,
+    # since Forge Remote traffic arrives from shared Atlassian egress IPs).
+    # Unauthenticated routes use a generous per-IP ceiling.
     rate_limit_enabled: bool = True
-    rate_limit_per_ip_per_minute: int = 120
+    rate_limit_unauth_per_ip_per_minute: int = 240
     rate_limit_per_tenant_per_minute: int = 180
     rate_limit_mutation_per_tenant_per_minute: int = 60
+    rate_limit_per_principal_per_minute: int = 120
+    rate_limit_mutation_per_principal_per_minute: int = 45
     rate_limit_refresh_per_tenant_per_hour: int = 60
     rate_limit_mcp_per_tenant_per_minute: int = 90
+    # Comma-separated CIDRs whose X-Forwarded-For header is trusted (e.g. Caddy's compose subnet).
+    # Empty by default: client-supplied X-Forwarded-For is NEVER trusted from untrusted peers.
+    trusted_proxy_cidrs: str = ""
     request_max_bytes: int = 1_048_576
     request_timeout_seconds: float = 24.0
 
     # Uninstall & data deletion.
     deletion_grace_period_days: int = 30
+    # Disabled in production by default until live jira:adminPage endpoint OAuth user-token
+    # forwarding is verified end-to-end (`TODO(verify)`).
+    allow_self_service_delete_in_prod: bool = False
 
     log_level: str = "INFO"
 

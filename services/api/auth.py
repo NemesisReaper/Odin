@@ -40,7 +40,7 @@ from services.api.db import (
 )
 from services.api.errors import ApiError, ErrorCode
 from services.api.log import bind_log_context, get_request_id, get_trace_id
-from services.api.security import enforce_tenant_rate_limit
+from services.api.security import enforce_principal_rate_limit, enforce_tenant_rate_limit
 
 log = logging.getLogger("odin.api.auth")
 
@@ -393,7 +393,17 @@ async def verify_forge_invocation_token(
         cloud_id=ctx.cloud_id,
     )
 
-    # Per-tenant rate limiting (stricter on mutating HTTP methods).
+    # Per-principal and per-tenant rate limiting (check principal first so one noisy user
+    # cannot exhaust the shared tenant bucket). Authenticated traffic is NEVER keyed on IP.
+    if ctx.principal:
+        enforce_principal_rate_limit(
+            ctx.tenant_id,
+            ctx.principal,
+            bucket="general",
+            limit=settings.rate_limit_per_principal_per_minute,
+            window_seconds=60.0,
+            enabled=settings.rate_limit_enabled,
+        )
     enforce_tenant_rate_limit(
         ctx.tenant_id,
         bucket="general",
@@ -402,6 +412,15 @@ async def verify_forge_invocation_token(
         enabled=settings.rate_limit_enabled,
     )
     if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        if ctx.principal:
+            enforce_principal_rate_limit(
+                ctx.tenant_id,
+                ctx.principal,
+                bucket="mutation",
+                limit=settings.rate_limit_mutation_per_principal_per_minute,
+                window_seconds=60.0,
+                enabled=settings.rate_limit_enabled,
+            )
         enforce_tenant_rate_limit(
             ctx.tenant_id,
             bucket="mutation",

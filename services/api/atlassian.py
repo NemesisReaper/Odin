@@ -105,6 +105,14 @@ class AtlassianClient(Protocol):
         deadline: float | None = None,
     ) -> bool: ...
 
+    async def check_jira_admin(
+        self,
+        *,
+        jira_base_url: str | None,
+        token: str,
+        deadline: float | None = None,
+    ) -> bool: ...
+
 
 def compute_backoff_seconds(
     attempt: int,
@@ -488,3 +496,29 @@ class HttpAtlassianClient:
         except ApiError:
             return False
         return False
+
+    async def check_jira_admin(
+        self,
+        *,
+        jira_base_url: str | None,
+        token: str,
+        deadline: float | None = None,
+    ) -> bool:
+        """Verify caller has Jira ADMINISTER permission via `/rest/api/3/mypermissions`.
+
+        Uses the existing `read:jira-work` scope (no new scopes required).
+        """
+        if not jira_base_url or not token:
+            return False
+        try:
+            data = await self._get_json(
+                f"{jira_base_url.rstrip('/')}/rest/api/3/mypermissions",
+                token=token,
+                params={"permissions": "ADMINISTER"},
+                deadline=deadline,
+            )
+        except ApiError:
+            return False
+        perms = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
+        admin_perm = perms.get("ADMINISTER") if isinstance(perms.get("ADMINISTER"), dict) else {}
+        return admin_perm.get("havePermission") is True

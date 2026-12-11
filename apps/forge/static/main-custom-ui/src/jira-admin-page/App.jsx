@@ -249,7 +249,7 @@ function App() {
         </div>
       </div>
 
-      {/* 4. Retention & Confirmed Data Deletion */}
+      {/* 4. Retention & Data Deletion */}
       <div style={{ ...cardStyle, borderColor: '#ffbdad' }}>
         <h3 style={{ marginTop: 0, color: '#bf2600' }}>Data Retention &amp; Deletion</h3>
         <p style={{ fontSize: 13 }}>
@@ -258,7 +258,27 @@ function App() {
           <code>{retention.deletion_strategy || 'tombstone_and_purge'}</code> (purges all tenant data
           and audit payloads while keeping only a minimal non-personal deletion receipt).
         </p>
-        {!showDeleteForm ? (
+        {!overview?.self_service_delete_enabled ? (
+          <div style={{ padding: 12, background: '#f4f5f7', borderRadius: 4, fontSize: 13 }}>
+            <strong>How to delete your site&apos;s data:</strong>
+            <ol style={{ margin: '6px 0 0', paddingLeft: 18, lineHeight: 1.7 }}>
+              <li>
+                Open <strong>Atlassian Administration / Manage Apps</strong> and uninstall{' '}
+                <strong>odin</strong> from every product where it is installed (Jira and Confluence).
+              </li>
+              <li>
+                Uninstalling the last active installation automatically revokes all agent credentials
+                and leases and schedules permanent tenant data deletion after the{' '}
+                {retention.grace_period_days ?? 30}-day grace period.
+              </li>
+              <li>
+                For immediate erasure before the grace period ends, contact support (see{' '}
+                <code>docs/product/support.md</code>) with your site Cloud ID:{' '}
+                <code>{tenant.cloud_id}</code>.
+              </li>
+            </ol>
+          </div>
+        ) : !showDeleteForm ? (
           <button
             type="button"
             style={{ background: '#de350b', color: '#fff', border: 'none', padding: '8px 14px', borderRadius: 4, cursor: 'pointer' }}

@@ -58,8 +58,11 @@
 	}
 
 	# Reverse proxy to the FastAPI backend over the private compose network.
+	# Strip any client-supplied X-Forwarded-For and set strictly to Caddy's observed remote_host.
 	handle {
 		reverse_proxy api:8000 {
+			header_up -X-Forwarded-For
+			header_up X-Forwarded-For {remote_host}
 			transport http {
 				dial_timeout 5s
 				response_header_timeout 25s

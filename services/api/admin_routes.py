@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Engine, text
 from sqlalchemy.engine import Connection
 
+from services.api.atlassian import AtlassianClient, HttpAtlassianClient, api_base_urls_from_ctx
 from services.api.auth import ForgeAuth, get_db_engine
 from services.api.config import Settings, get_settings
 from services.api.db import mark_installation_uninstalled, tenant_transaction
@@ -29,9 +30,20 @@ from services.api.security import metrics
 
 EXPECTED_SCHEMA_REVISION = "0007_production_ops"
 SAMPLE_TAG = "[SAMPLE]"
+ALLOWED_ADMIN_MODULE_TYPES = frozenset({"jira:adminPage"})
 _audit = AuditWriter()
 
 router = APIRouter()
+
+
+def get_admin_atlassian_client(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AtlassianClient:
+    return HttpAtlassianClient(
+        call_timeout_seconds=settings.atlassian_call_timeout_seconds,
+        max_response_bytes=settings.atlassian_max_response_bytes,
+        max_retries=settings.atlassian_max_retries,
+    )
 
 
 def _require_human_principal(ctx: ForgeAuth) -> str:
@@ -261,18 +273,63 @@ def pre_uninstall(
     engine: Annotated[Engine, Depends(get_db_engine)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict[str, Any]:
-    """Handle Forge preUninstall lifecycle invocation (no user principal required)."""
+    """Fast-ack Forge preUninstall lifecycle handler (enqueues job, returns 202 immediately).
+
+    Per Atlassian Forge docs, preUninstall is non-blocking (55s max; failures/timeouts do not
+    block uninstallation), so we enqueue idempotently and perform revocation + grace-period
+    purge scheduling asynchronously in the worker.
+    """
     with tenant_transaction(engine, ctx.tenant_id) as conn:
-        return handle_installation_uninstall(
-            conn,
-            tenant_id=ctx.tenant_id,
-            installation_id=ctx.installation_id,
-            actor_type="system",
-            actor_id=ctx.installation_id,
-            grace_period_days=settings.deletion_grace_period_days,
-            trace_id=get_trace_id(),
-            request_id=get_request_id(),
-        )
+        existing_job = conn.execute(
+            text(
+                "SELECT id FROM job_queue "
+                "WHERE job_type = 'handle_pre_uninstall' "
+                "AND status IN ('queued', 'processing') "
+                "AND payload->>'installation_id' = :inst "
+                "LIMIT 1"
+            ),
+            {"inst": ctx.installation_id},
+        ).scalar_one_or_none()
+        enqueued = False
+        if existing_job is None:
+            conn.execute(
+                text(
+                    "INSERT INTO job_queue (tenant_id, job_type, status, payload, run_after) "
+                    "VALUES (:t, 'handle_pre_uninstall', 'queued', CAST(:p AS jsonb), now())"
+                ),
+                {
+                    "t": ctx.tenant_id,
+                    "p": json.dumps(
+                        {
+                            "installation_id": ctx.installation_id,
+                            "actor_type": "system",
+                            "actor_id": ctx.installation_id,
+                            "grace_period_days": settings.deletion_grace_period_days,
+                            "trace_id": get_trace_id(),
+                            "request_id": get_request_id(),
+                        }
+                    ),
+                },
+            )
+            enqueued = True
+            _audit.record(
+                conn,
+                tenant_id=ctx.tenant_id,
+                actor_type="system",
+                actor_id=ctx.installation_id,
+                action="lifecycle.pre_uninstall_enqueued",
+                target_type="tenant_installation",
+                target_id=ctx.installation_id,
+                outcome="success",
+                trace_id=get_trace_id(),
+                request_id=get_request_id(),
+                payload={"grace_period_days": settings.deletion_grace_period_days},
+            )
+    return {
+        "status": "enqueued" if enqueued else "already_enqueued",
+        "tenant_id": str(ctx.tenant_id),
+        "installation_id": ctx.installation_id,
+    }
 
 
 # ── Admin Overview, Data Deletion & Onboarding Sample Data ───────────────────
@@ -409,12 +466,15 @@ def admin_overview(
             "deletion_strategy": "tombstone_and_purge",
             "stores_full_documents": False,
         },
+        "self_service_delete_enabled": (
+            (not settings.is_production) or settings.allow_self_service_delete_in_prod
+        ),
         "sample_data_loaded": sample_count > 0,
         "admin_verification": {
-            "method": "forge_admin_page_plus_site_confirmation",
+            "method": "fit_module_type_plus_jira_mypermissions_administer",
             "todo_verify": (
-                "Verify Jira site-admin permission via /rest/api/3/mypermissions; "
-                "destructive deletion requires typing the exact site hostname."
+                "Confirm x-forge-oauth-user forwarding when jira:adminPage is wired directly "
+                "to an endpoint module; self-service delete is disabled in production by default."
             ),
         },
     }
@@ -426,14 +486,75 @@ class DeleteMyDataRequest(BaseModel):
     reason: str = Field(default="admin_requested", min_length=1, max_length=200)
 
 
+def _audit_admin_denial(
+    engine: Engine, ctx: ForgeAuth, *, reason: str, details: dict[str, Any] | None = None
+) -> None:
+    with tenant_transaction(engine, ctx.tenant_id) as conn:
+        _audit.record(
+            conn,
+            tenant_id=ctx.tenant_id,
+            actor_type=ctx.actor_type,
+            actor_id=ctx.actor_id,
+            action="admin.delete_my_data_denied",
+            target_type="tenant",
+            target_id=str(ctx.tenant_id),
+            outcome="denied",
+            trace_id=get_trace_id(),
+            request_id=get_request_id(),
+            payload={"reason": reason, **(details or {})},
+        )
+
+
 @router.post("/v1/admin/delete-my-data", status_code=200)
-def delete_my_data(
+async def delete_my_data(
     payload: DeleteMyDataRequest,
     request: Request,
     ctx: ForgeAuth,
     engine: Annotated[Engine, Depends(get_db_engine)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    client: Annotated[AtlassianClient, Depends(get_admin_atlassian_client)],
 ) -> dict[str, Any]:
     principal = _require_human_principal(ctx)
+
+    # 1. Disabled in production by default unless explicitly opted in.
+    if settings.is_production and not settings.allow_self_service_delete_in_prod:
+        _audit_admin_denial(engine, ctx, reason="disabled_in_production")
+        raise ApiError(
+            ErrorCode.PERMISSION_DENIED,
+            "Self-service immediate deletion is disabled in production; uninstall ContextGuard "
+            "from all products in Atlassian Manage Apps or contact support.",
+        )
+
+    # 2. Module gate: reject tokens issued for non-admin modules (e.g. jira:issuePanel).
+    if ctx.module_type not in ALLOWED_ADMIN_MODULE_TYPES:
+        _audit_admin_denial(
+            engine,
+            ctx,
+            reason="invalid_module_type",
+            details={"module_type": ctx.module_type, "module_key": ctx.module_key},
+        )
+        raise ApiError(
+            ErrorCode.PERMISSION_DENIED,
+            "This action may only be invoked from the Forge jira:adminPage module",
+        )
+
+    # 3. Authoritative server-side Jira ADMINISTER check using caller's OAuth user token
+    #    (`GET /rest/api/3/mypermissions?permissions=ADMINISTER`, covered by `read:jira-work`).
+    user_token = request.headers.get("x-forge-oauth-user") or ""
+    jira_base, _ = api_base_urls_from_ctx(ctx)
+    is_admin = await client.check_jira_admin(jira_base_url=jira_base, token=user_token)
+    if not is_admin:
+        _audit_admin_denial(
+            engine,
+            ctx,
+            reason="not_jira_admin",
+            details={"has_user_token": bool(user_token)},
+        )
+        raise ApiError(
+            ErrorCode.PERMISSION_DENIED,
+            "Jira ADMINISTER permission is required for permanent tenant data deletion",
+        )
+
     idem_key = require_idempotency_key(
         request, ctx=ctx, engine=engine, action="admin.delete_my_data"
     )

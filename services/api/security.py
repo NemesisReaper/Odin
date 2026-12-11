@@ -1,6 +1,16 @@
-"""Production security hardening: rate limits, request caps, timeouts, headers, and metrics."""
+"""Production security hardening: rate limits, request caps, timeouts, headers, and metrics.
+
+Rate-limiting policy:
+  * Authenticated Forge traffic arrives from shared Atlassian egress IPs, so it is NEVER
+    rate-limited by source IP; it is keyed on verified `(tenant_id)` and `(tenant_id, principal)`.
+  * Unauthenticated traffic (and failed-auth 401 floods) is bounded by a generous per-IP ceiling.
+  * `X-Forwarded-For` is ONLY trusted when the direct peer IP is in `TRUSTED_PROXY_CIDRS`
+    (e.g., Caddy on the private compose network). Client-supplied `X-Forwarded-For` from
+    untrusted peers is ignored so spoofing cannot change the IP rate-limit bucket.
+"""
 
 import asyncio
+import ipaddress
 import math
 import threading
 import time
@@ -17,7 +27,7 @@ from services.api.errors import ApiError, ErrorCode, error_response
 
 
 class SlidingWindowLimiter:
-    """Thread-safe sliding-window rate limiter (per IP, per tenant, per budget)."""
+    """Thread-safe sliding-window rate limiter (per IP, per tenant, per principal, per budget)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -107,16 +117,37 @@ _SECURITY_HEADERS = {
 _RATE_LIMIT_EXEMPT_PATHS = frozenset({"/health", "/ready"})
 
 
-def client_ip(request: Request) -> str:
-    # Prefer the immediate peer address unless behind a trusted reverse proxy header.
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
+def _is_trusted_proxy(peer_host: str, trusted_cidrs_csv: str) -> bool:
+    if not trusted_cidrs_csv or not peer_host:
+        return False
+    try:
+        peer_ip = ipaddress.ip_address(peer_host)
+    except ValueError:
+        return False
+    for raw in trusted_cidrs_csv.split(","):
+        cidr = raw.strip()
+        if not cidr:
+            continue
+        try:
+            if peer_ip in ipaddress.ip_network(cidr, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def client_ip(request: Request, *, trusted_proxy_cidrs: str = "") -> str:
+    """Resolve client IP. Trusts `X-Forwarded-For` ONLY when peer is in `trusted_proxy_cidrs`."""
+    peer = request.client.host if (request.client and request.client.host) else "unknown"
+    if _is_trusted_proxy(peer, trusted_proxy_cidrs):
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            # Caddy strips any client-supplied X-Forwarded-For and sets `{remote_host}`.
+            # Taking the last entry guarantees a spoofed prefix cannot override Caddy's value.
+            candidate = forwarded.split(",")[-1].strip()
+            if candidate:
+                return candidate
+    return peer
 
 
 def enforce_tenant_rate_limit(
@@ -137,13 +168,42 @@ def enforce_tenant_rate_limit(
     if not allowed:
         raise ApiError(
             ErrorCode.RATE_LIMITED,
-            f"Rate limit exceeded for {bucket}",
-            details={"bucket": bucket, "retry_after_seconds": retry_after},
+            f"Rate limit exceeded for tenant ({bucket})",
+            details={"scope": "tenant", "bucket": bucket, "retry_after_seconds": retry_after},
         )
 
 
+def enforce_principal_rate_limit(
+    tenant_id: UUID,
+    principal: str,
+    *,
+    bucket: str,
+    limit: int,
+    window_seconds: float,
+    enabled: bool = True,
+) -> None:
+    if not enabled or not principal:
+        return
+    allowed, retry_after = rate_limiter.check(
+        f"principal:{tenant_id}:{principal}:{bucket}",
+        limit=limit,
+        window_seconds=window_seconds,
+    )
+    if not allowed:
+        raise ApiError(
+            ErrorCode.RATE_LIMITED,
+            f"Rate limit exceeded for principal ({bucket})",
+            details={"scope": "principal", "bucket": bucket, "retry_after_seconds": retry_after},
+        )
+
+
+def _has_bearer_header(request: Request) -> bool:
+    auth = request.headers.get("authorization", "")
+    return auth.lower().startswith("bearer ") and len(auth) > 7
+
+
 class SecurityHardeningMiddleware(BaseHTTPMiddleware):
-    """Enforces request size cap, per-IP rate limits, global timeout, and security headers."""
+    """Enforces request size cap, unauthenticated per-IP limits, timeouts, and security headers."""
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         settings_provider = request.app.dependency_overrides.get(get_settings, get_settings)
@@ -166,22 +226,22 @@ class SecurityHardeningMiddleware(BaseHTTPMiddleware):
             except ValueError:
                 pass
 
-        # 2. Per-IP rate limit (stricter on mutating methods).
-        if settings.rate_limit_enabled and path not in _RATE_LIMIT_EXEMPT_PATHS:
-            ip = client_ip(request)
-            limit = settings.rate_limit_per_ip_per_minute
-            if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-                limit = max(1, limit // 2)
+        # 2. Per-IP ceiling ONLY for unauthenticated requests (requests without Bearer header).
+        # Authenticated Forge traffic arrives from shared Atlassian egress IPs and is rate-limited
+        # strictly by verified tenant_id and principal after FIT verification.
+        has_bearer = _has_bearer_header(request)
+        ip = client_ip(request, trusted_proxy_cidrs=settings.trusted_proxy_cidrs)
+        if settings.rate_limit_enabled and path not in _RATE_LIMIT_EXEMPT_PATHS and not has_bearer:
             allowed, retry_after = rate_limiter.check(
-                f"ip:{ip}:{request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}}",
-                limit=limit,
+                f"unauth-ip:{ip}",
+                limit=settings.rate_limit_unauth_per_ip_per_minute,
                 window_seconds=60.0,
             )
             if not allowed:
                 resp = error_response(
                     ErrorCode.RATE_LIMITED,
-                    "Too many requests from this IP address",
-                    details={"retry_after_seconds": retry_after},
+                    "Too many unauthenticated requests from this IP address",
+                    details={"scope": "ip", "retry_after_seconds": retry_after},
                     extra_headers={"Retry-After": str(retry_after)},
                 )
                 for k, v in _SECURITY_HEADERS.items():
@@ -199,6 +259,27 @@ class SecurityHardeningMiddleware(BaseHTTPMiddleware):
                 ErrorCode.REQUEST_TIMEOUT,
                 "Request timed out",
             )
+
+        # If a Bearer token was supplied but rejected as 401 (unauthenticated flood),
+        # charge the unauthenticated per-IP bucket so spoofed-token floods are also bounded.
+        if (
+            settings.rate_limit_enabled
+            and has_bearer
+            and response.status_code == 401
+            and path not in _RATE_LIMIT_EXEMPT_PATHS
+        ):
+            allowed, retry_after = rate_limiter.check(
+                f"unauth-ip:{ip}",
+                limit=settings.rate_limit_unauth_per_ip_per_minute,
+                window_seconds=60.0,
+            )
+            if not allowed:
+                response = error_response(
+                    ErrorCode.RATE_LIMITED,
+                    "Too many unauthenticated requests from this IP address",
+                    details={"scope": "ip", "retry_after_seconds": retry_after},
+                    extra_headers={"Retry-After": str(retry_after)},
+                )
 
         for k, v in _SECURITY_HEADERS.items():
             response.headers.setdefault(k, v)

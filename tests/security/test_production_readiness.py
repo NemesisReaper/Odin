@@ -11,6 +11,7 @@ from odin_evidence.audit import AuditWriter, verify_chain
 from sqlalchemy import Engine, text
 
 from scripts.prod_check import check_compose_prod, check_database_prod, check_settings_prod
+from services.api.admin_routes import get_admin_atlassian_client
 from services.api.agent_auth import generate_execution_token
 from services.api.auth import JwksCache, get_db_engine, get_jwks_cache
 from services.api.config import Settings, validate_production_settings
@@ -114,6 +115,7 @@ def test_production_mode_refuses_insecure_defaults_and_accepts_hardened_config()
 
 
 def test_rate_limiting_and_security_headers(app_engine: Engine) -> None:
+    """Tenant/principal limits isolate tenants on shared IP; spoofed XFF cannot bypass IP cap."""
     from services.api.config import get_settings
 
     tight_settings = Settings(
@@ -122,8 +124,10 @@ def test_rate_limiting_and_security_headers(app_engine: Engine) -> None:
         forge_jwks_url=JWKS_URL,
         jwt_leeway_seconds=0,
         rate_limit_enabled=True,
-        rate_limit_per_ip_per_minute=4,
+        rate_limit_unauth_per_ip_per_minute=2,
         rate_limit_per_tenant_per_minute=3,
+        rate_limit_per_principal_per_minute=2,
+        trusted_proxy_cidrs="",
         request_max_bytes=512,
         _env_file=None,
     )
@@ -133,28 +137,65 @@ def test_rate_limiting_and_security_headers(app_engine: Engine) -> None:
     app.dependency_overrides[get_db_engine] = lambda: app_engine
     try:
         client = TestClient(app)
-        c, i = unique_tenant_claims("rl")
-        fit = make_fit_token(cloud_id=c, installation_id=i)
-        headers = {"Authorization": f"Bearer {fit}"}
 
-        # First 3 requests succeed and carry security headers (and no wildcard CORS).
-        for _ in range(3):
-            r = client.get("/v1/whoami", headers=headers)
+        # 1. Authenticated Forge traffic keyed on (tenant, principal), NOT source IP:
+        #    Tenant A Principal 1 hits principal limit (2) -> 3rd gets 429 rate_limited.
+        c_a, i_a = unique_tenant_claims("rl-a")
+        fit_a1 = make_fit_token(cloud_id=c_a, installation_id=i_a, principal="557058:user-1")
+        fit_a2 = make_fit_token(cloud_id=c_a, installation_id=i_a, principal="557058:user-2")
+        c_b, i_b = unique_tenant_claims("rl-b")
+        fit_b1 = make_fit_token(cloud_id=c_b, installation_id=i_b, principal="557058:user-b")
+
+        for _ in range(2):
+            r = client.get("/v1/whoami", headers={"Authorization": f"Bearer {fit_a1}"})
             assert r.status_code == 200
             assert r.headers["x-content-type-options"] == "nosniff"
             assert r.headers["x-frame-options"] == "DENY"
             assert r.headers.get("access-control-allow-origin") != "*"
 
-        # 4th request exceeds per-tenant limit -> 429 rate_limited + Retry-After.
-        r4 = client.get("/v1/whoami", headers=headers)
-        assert r4.status_code == 429
-        assert r4.json()["error"]["code"] == "rate_limited"
-        assert "retry-after" in r4.headers
+        r_a1_limited = client.get("/v1/whoami", headers={"Authorization": f"Bearer {fit_a1}"})
+        assert r_a1_limited.status_code == 429
+        assert r_a1_limited.json()["error"]["code"] == "rate_limited"
+        assert "retry-after" in r_a1_limited.headers
 
-        # Oversized body -> 413 payload_too_large.
+        # Principal 2 in Tenant A has 1 slot left in Tenant A's 3/min bucket; 2nd hits tenant cap.
+        assert (
+            client.get("/v1/whoami", headers={"Authorization": f"Bearer {fit_a2}"}).status_code
+            == 200
+        )
+        assert (
+            client.get("/v1/whoami", headers={"Authorization": f"Bearer {fit_a2}"}).status_code
+            == 429
+        )
+
+        # Tenant B from the EXACT SAME source IP is completely unaffected!
+        assert (
+            client.get("/v1/whoami", headers={"Authorization": f"Bearer {fit_b1}"}).status_code
+            == 200
+        )
+
+        # 2. Unauthenticated IP ceiling + X-Forwarded-For spoofing CANNOT change IP bucket!
+        assert (
+            client.get("/v1/whoami", headers={"X-Forwarded-For": "203.0.113.10"}).status_code == 401
+        )
+        assert (
+            client.get("/v1/whoami", headers={"X-Forwarded-For": "203.0.113.11"}).status_code == 401
+        )
+        # 3rd unauthenticated request with a DIFFERENT spoofed X-Forwarded-For STILL hits 429!
+        r_spoof = client.get("/v1/whoami", headers={"X-Forwarded-For": "198.51.100.99"})
+        assert r_spoof.status_code == 429
+        assert r_spoof.json()["error"]["code"] == "rate_limited"
+        assert "retry-after" in r_spoof.headers
+
+        # 3. Caddyfile explicitly strips client-supplied X-Forwarded-For and sets {remote_host}.
+        caddy_txt = (REPO_ROOT / "infra" / "caddy" / "Caddyfile").read_text(encoding="utf-8")
+        assert "header_up -X-Forwarded-For" in caddy_txt
+        assert "header_up X-Forwarded-For {remote_host}" in caddy_txt
+
+        # 4. Oversized body -> 413 payload_too_large.
         r_big = client.post(
             "/v1/changes",
-            headers={**headers, "Idempotency-Key": "big-1"},
+            headers={"Authorization": f"Bearer {fit_b1}", "Idempotency-Key": "big-1"},
             content="x" * 1024,
         )
         assert r_big.status_code == 413
@@ -292,26 +333,42 @@ def test_uninstall_and_purge_is_cross_tenant_safe(
                 outcome="success",
             )
 
-    # 1. Pre-uninstall Confluence on Tenant A -> tenant remains active!
+    # 1. Pre-uninstall Confluence on Tenant A -> fast-ack 202 enqueued; worker leaves tenant active!
     conf_fit_a = make_fit_token(cloud_id=cloud_a, installation_id=conf_a, principal=None)
     r1 = prod_client.post(
         "/v1/lifecycle/pre-uninstall",
         headers={"Authorization": f"Bearer {conf_fit_a}"},
     )
     assert r1.status_code == 202, r1.text
-    assert r1.json()["tenant_status"] == "active"
+    assert r1.json()["status"] == "enqueued"
+    # Duplicate delivery is idempotent.
+    r1_dup = prod_client.post(
+        "/v1/lifecycle/pre-uninstall",
+        headers={"Authorization": f"Bearer {conf_fit_a}"},
+    )
+    assert r1_dup.status_code == 202
+    assert r1_dup.json()["status"] == "already_enqueued"
 
-    # 2. Pre-uninstall Jira (last active installation) -> pending_deletion + purge job queued!
+    while process_one_job(app_engine, "purge-test-worker"):
+        pass
+
+    with owner_engine.connect() as conn:
+        assert (
+            conn.execute(text("SELECT status FROM tenant WHERE id = :t"), {"t": tid_a}).scalar_one()
+            == "active"
+        )
+
+    # 2. Pre-uninstall Jira (last active installation) -> fast-ack 202 enqueued; worker marks
+    #    pending_deletion, enqueues purge_tenant_data, and purges Tenant A!
     jira_fit_a = make_fit_token(cloud_id=cloud_a, installation_id=jira_a, principal=None)
     r2 = prod_client.post(
         "/v1/lifecycle/pre-uninstall",
         headers={"Authorization": f"Bearer {jira_fit_a}"},
     )
     assert r2.status_code == 202, r2.text
-    assert r2.json()["tenant_status"] == "pending_deletion"
-    assert r2.json()["deletion_scheduled_for"] is not None
+    assert r2.json()["status"] == "enqueued"
 
-    # 3. Worker executes scheduled purge job (grace_period_days=0 in test fixture).
+    # 3. Worker runs handle_pre_uninstall AND scheduled purge_tenant_data (grace_period_days=0).
     while process_one_job(app_engine, "purge-test-worker"):
         pass
 
@@ -352,56 +409,155 @@ def test_uninstall_and_purge_is_cross_tenant_safe(
 # ── 6. Admin endpoint authorization & immediate delete-my-data ───────────────
 
 
-def test_admin_endpoints_reject_agents_and_require_site_confirmation(
+class _FakeAdminAtlassianClient:
+    def __init__(self, *, allow_tokens: set[str]) -> None:
+        self._allow_tokens = allow_tokens
+
+    async def check_jira_admin(
+        self,
+        *,
+        jira_base_url: str | None,
+        token: str,
+        deadline: float | None = None,
+    ) -> bool:
+        return bool(jira_base_url) and token in self._allow_tokens
+
+
+def test_admin_endpoints_reject_agents_issue_panel_non_admins_and_prod_by_default(
     prod_client: TestClient, app_engine: Engine
 ) -> None:
+    from services.api.config import get_settings
+
     cloud_id, inst_id = unique_tenant_claims("admin-del")
-    fit = make_fit_token(
+    jira_base = f"https://api.atlassian.com/ex/jira/{cloud_id}"
+    admin_fit = make_fit_token(
         cloud_id=cloud_id,
         installation_id=inst_id,
         site_url="https://acme-corp.atlassian.net",
+        module_type="jira:adminPage",
+        module_key="jira-admin-page",
+        api_base_url=jira_base,
     )
-    headers = {"Authorization": f"Bearer {fit}"}
+    panel_fit = make_fit_token(
+        cloud_id=cloud_id,
+        installation_id=inst_id,
+        site_url="https://acme-corp.atlassian.net",
+        module_type="jira:issuePanel",
+        module_key="jira-issue-panel",
+        api_base_url=jira_base,
+    )
+    app.dependency_overrides[get_admin_atlassian_client] = lambda: _FakeAdminAtlassianClient(
+        allow_tokens={"admin-oauth-token"}
+    )
 
-    # Overview works for human principal.
-    r_ov = prod_client.get("/v1/admin/overview", headers=headers)
-    assert r_ov.status_code == 200, r_ov.text
-    ov = r_ov.json()
-    assert ov["tenant"]["expected_confirm_site"] == "acme-corp.atlassian.net"
-    assert "changes" in ov["stored_data_counts"]
+    try:
+        # Overview works for human principal.
+        r_ov = prod_client.get(
+            "/v1/admin/overview", headers={"Authorization": f"Bearer {admin_fit}"}
+        )
+        assert r_ov.status_code == 200, r_ov.text
+        ov = r_ov.json()
+        assert ov["tenant"]["expected_confirm_site"] == "acme-corp.atlassian.net"
+        assert "changes" in ov["stored_data_counts"]
 
-    # Agent token is rejected on admin endpoints.
-    raw_agent_tok, _ = generate_execution_token()
-    for method, path in (
-        ("GET", "/v1/admin/overview"),
-        ("POST", "/v1/admin/delete-my-data"),
-        ("POST", "/v1/admin/sample-data"),
-    ):
-        r_ag = prod_client.request(
-            method,
-            path,
-            headers={"Authorization": f"Bearer {raw_agent_tok}", "Idempotency-Key": "k-ag"},
+        # 1. Agent token is rejected on admin endpoints.
+        raw_agent_tok, _ = generate_execution_token()
+        for method, path in (
+            ("GET", "/v1/admin/overview"),
+            ("POST", "/v1/admin/delete-my-data"),
+            ("POST", "/v1/admin/sample-data"),
+        ):
+            r_ag = prod_client.request(
+                method,
+                path,
+                headers={"Authorization": f"Bearer {raw_agent_tok}", "Idempotency-Key": "k-ag"},
+                json={
+                    "confirm_site": "acme-corp.atlassian.net",
+                    "confirm_phrase": "DELETE MY DATA",
+                },
+            )
+            assert r_ag.status_code == 401
+
+        # 2. Token issued for jira:issuePanel module is REJECTED even with admin OAuth token!
+        r_panel = prod_client.post(
+            "/v1/admin/delete-my-data",
+            headers={
+                "Authorization": f"Bearer {panel_fit}",
+                "X-Forge-Oauth-User": "admin-oauth-token",
+                "Idempotency-Key": f"del-panel-{uuid4().hex}",
+            },
             json={"confirm_site": "acme-corp.atlassian.net", "confirm_phrase": "DELETE MY DATA"},
         )
-        assert r_ag.status_code == 401
+        assert r_panel.status_code == 403
+        assert r_panel.json()["error"]["code"] == "permission_denied"
 
-    # Wrong site confirmation is rejected.
-    r_bad = prod_client.post(
-        "/v1/admin/delete-my-data",
-        headers={**headers, "Idempotency-Key": f"del-bad-{uuid4().hex}"},
-        json={"confirm_site": "wrong-site.atlassian.net", "confirm_phrase": "DELETE MY DATA"},
-    )
-    assert r_bad.status_code == 422
-    assert r_bad.json()["error"]["code"] == "validation_error"
+        # 3. Non-admin principal calling directly with jira:adminPage FIT is REJECTED!
+        r_non_admin = prod_client.post(
+            "/v1/admin/delete-my-data",
+            headers={
+                "Authorization": f"Bearer {admin_fit}",
+                "X-Forge-Oauth-User": "regular-user-oauth-token",
+                "Idempotency-Key": f"del-nonadmin-{uuid4().hex}",
+            },
+            json={"confirm_site": "acme-corp.atlassian.net", "confirm_phrase": "DELETE MY DATA"},
+        )
+        assert r_non_admin.status_code == 403
+        assert r_non_admin.json()["error"]["code"] == "permission_denied"
 
-    # Exact site + phrase deletes immediately.
-    r_ok = prod_client.post(
-        "/v1/admin/delete-my-data",
-        headers={**headers, "Idempotency-Key": f"del-ok-{uuid4().hex}"},
-        json={"confirm_site": "acme-corp.atlassian.net", "confirm_phrase": "DELETE MY DATA"},
-    )
-    assert r_ok.status_code == 200, r_ok.text
-    assert r_ok.json()["status"] == "completed"
+        # 4. In production mode, delete-my-data is DISABLED by default (even for a real admin!).
+        orig_settings_fn = app.dependency_overrides[get_settings]
+        prod_default_settings = _make_valid_prod_settings(
+            database_url=TEST_DATABASE_URL,
+            forge_jwks_url=JWKS_URL,
+            jwt_leeway_seconds=0,
+        )
+        app.dependency_overrides[get_settings] = lambda: prod_default_settings
+        ov_prod = prod_client.get(
+            "/v1/admin/overview", headers={"Authorization": f"Bearer {admin_fit}"}
+        )
+        assert ov_prod.status_code == 200
+        assert ov_prod.json()["self_service_delete_enabled"] is False
+
+        r_prod_disabled = prod_client.post(
+            "/v1/admin/delete-my-data",
+            headers={
+                "Authorization": f"Bearer {admin_fit}",
+                "X-Forge-Oauth-User": "admin-oauth-token",
+                "Idempotency-Key": f"del-prod-{uuid4().hex}",
+            },
+            json={"confirm_site": "acme-corp.atlassian.net", "confirm_phrase": "DELETE MY DATA"},
+        )
+        assert r_prod_disabled.status_code == 403
+        assert r_prod_disabled.json()["error"]["code"] == "permission_denied"
+        app.dependency_overrides[get_settings] = orig_settings_fn
+
+        # 5. Wrong site confirmation is rejected.
+        r_bad = prod_client.post(
+            "/v1/admin/delete-my-data",
+            headers={
+                "Authorization": f"Bearer {admin_fit}",
+                "X-Forge-Oauth-User": "admin-oauth-token",
+                "Idempotency-Key": f"del-bad-{uuid4().hex}",
+            },
+            json={"confirm_site": "wrong-site.atlassian.net", "confirm_phrase": "DELETE MY DATA"},
+        )
+        assert r_bad.status_code == 422
+        assert r_bad.json()["error"]["code"] == "validation_error"
+
+        # 6. Authorized Jira admin + jira:adminPage module + exact site + phrase succeeds!
+        r_ok = prod_client.post(
+            "/v1/admin/delete-my-data",
+            headers={
+                "Authorization": f"Bearer {admin_fit}",
+                "X-Forge-Oauth-User": "admin-oauth-token",
+                "Idempotency-Key": f"del-ok-{uuid4().hex}",
+            },
+            json={"confirm_site": "acme-corp.atlassian.net", "confirm_phrase": "DELETE MY DATA"},
+        )
+        assert r_ok.status_code == 200, r_ok.text
+        assert r_ok.json()["status"] == "completed"
+    finally:
+        app.dependency_overrides.pop(get_admin_atlassian_client, None)
 
 
 # ── 7. Sample-data load & removal idempotence ────────────────────────────────
@@ -472,3 +628,37 @@ services:
 
     # Database checks pass on odin_test (allowing test-only maint role).
     assert check_database_prod(TEST_DATABASE_URL, allow_maint_role=True) == []
+
+
+def test_client_ip_only_trusts_configured_proxy_cidrs() -> None:
+    """Spoofing X-Forwarded-For from an untrusted peer cannot alter client_ip."""
+    from starlette.requests import Request
+
+    from services.api.security import client_ip
+
+    def _req(peer: str, xff: str | None = None) -> Request:
+        headers = [(b"x-forwarded-for", xff.encode())] if xff else []
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/v1/whoami",
+            "headers": headers,
+            "client": (peer, 12345),
+        }
+        return Request(scope)
+
+    # Untrusted peer spoofing X-Forwarded-For -> ignored, returns real peer IP.
+    assert (
+        client_ip(_req("203.0.113.5", "198.51.100.1"), trusted_proxy_cidrs="172.16.0.0/12")
+        == "203.0.113.5"
+    )
+    assert client_ip(_req("203.0.113.5", "198.51.100.1"), trusted_proxy_cidrs="") == "203.0.113.5"
+
+    # Trusted Caddy proxy on Docker compose subnet -> uses Caddy's appended {remote_host}.
+    assert (
+        client_ip(
+            _req("172.18.0.5", "198.51.100.1, 203.0.113.99"),
+            trusted_proxy_cidrs="172.16.0.0/12",
+        )
+        == "203.0.113.99"
+    )
