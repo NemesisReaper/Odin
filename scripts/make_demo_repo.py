@@ -94,6 +94,12 @@ def create_demo_repo(target_dir: Path) -> tuple[str, str]:
         "    return validate_claim_keys(claims)\n",
         encoding="utf-8",
     )
+    (target_dir / "services" / "api_gateway" / "router.py").write_text(
+        "from services.api_gateway.middleware import verify_request_claims\n\n"
+        "def handle_api_request(claims: dict) -> int:\n"
+        "    return 200 if verify_request_claims(claims) else 401\n",
+        encoding="utf-8",
+    )
 
     _git(target_dir, "add", ".")
     _git(target_dir, "commit", "-m", "chore: initial clean architecture")
