@@ -518,7 +518,9 @@ def test_end_to_end_ingest_worker_finding_decision_flip_and_mcp_untrusted(
 # ── Group 10: `scripts/demo_graph.py` end-to-end test ────────────────────────
 
 
-def test_demo_graph_script_end_to_end_and_reset(app_engine: Engine) -> None:
+def test_demo_graph_script_end_to_end_and_reset(
+    graph_client: TestClient, app_engine: Engine
+) -> None:
     cloud_id, inst_id = unique_tenant_claims("demo-graph")
     tid = provision_tenant(
         app_engine,
@@ -529,13 +531,13 @@ def test_demo_graph_script_end_to_end_and_reset(app_engine: Engine) -> None:
         product="jira",
     )
     with tenant_transaction(app_engine, tid) as conn:
-        conn.execute(
+        chg_id = conn.execute(
             text(
                 "INSERT INTO change (tenant_id, source_type, source_external_id, title) "
-                "VALUES (:t, 'jira_issue', 'KAN-1', 'Demo Graph KAN-1')"
+                "VALUES (:t, 'jira_issue', 'KAN-1', 'Demo Graph KAN-1') RETURNING id"
             ),
             {"t": tid},
-        )
+        ).scalar_one()
 
     env = {
         **os.environ,
@@ -557,6 +559,31 @@ def test_demo_graph_script_end_to_end_and_reset(app_engine: Engine) -> None:
     assert "introduced_by_commit=" in res.stdout
     assert "validity=invalid" in res.stdout
     assert "Audit chain verify -> ok=True" in res.stdout
+
+    # Regression check: GET /v1/changes/{id}/impact returns non-null impact after demo_graph.py,
+    # and the issue panel passes `impact: details.impact` into state.
+    fit = make_fit_token(cloud_id=cloud_id, installation_id=inst_id)
+    r_imp = graph_client.get(
+        f"/v1/changes/{chg_id}/impact", headers={"Authorization": f"Bearer {fit}"}
+    )
+    assert r_imp.status_code == 200, r_imp.text
+    imp = r_imp.json()["impact"]
+    assert imp is not None
+    assert imp["blast_radius"]["counts"]["total_impacted"] >= 1
+    assert len(imp["hidden_dependencies"]["discovered_not_declared"]) >= 1
+    assert len(imp["violations"]["new_violations"]) >= 1
+
+    panel_src = (
+        REPO_ROOT
+        / "apps"
+        / "forge"
+        / "static"
+        / "main-custom-ui"
+        / "src"
+        / "jira-issue-panel"
+        / "App.jsx"
+    ).read_text(encoding="utf-8")
+    assert "impact: details.impact" in panel_src
 
     # Idempotent reset.
     r1 = subprocess.run(  # noqa: S603

@@ -767,7 +767,7 @@ def validate_resource_write(
             err_code, rule_id, msg = (
                 ErrorCode.STALE_FENCING_TOKEN,
                 "lease.expired_or_inactive",
-                f"Lease is not valid (status={lease_row['status']})",
+                "lease expired or superseded by a higher fencing token",
             )
         elif int(lease_row["fencing_token"]) != fencing_token:
             err_code, rule_id, msg = (

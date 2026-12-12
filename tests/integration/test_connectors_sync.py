@@ -435,3 +435,71 @@ def test_events_dedupe_stale_cascade_dead_letter_and_reconcile(
     sync2 = client.get("/v1/sync/status", headers=headers).json()
     assert sync2["evidence"]["unknown"] == 1
     assert sync2["evidence"]["fresh"] == 0
+
+
+def test_sync_status_change_id_reconciles_with_change_evidence_count(
+    app_engine: Engine,
+) -> None:
+    """Sync Health with `?change_id=` matches listed Change evidence; omitted sums tenant-wide."""
+    from datetime import UTC, datetime
+
+    from services.api.db import provision_tenant, tenant_transaction
+    from services.api.sync_service import get_sync_status
+
+    cloud_id, inst_id = unique_tenant_claims("sync-reconcile")
+    tid = provision_tenant(
+        app_engine,
+        cloud_id=cloud_id,
+        installation_id=inst_id,
+        site_url="https://sync-reconcile.atlassian.net",
+        environment="DEVELOPMENT",
+        product="jira",
+    )
+    now = datetime.now(UTC)
+    with tenant_transaction(app_engine, tid) as conn:
+        chg1 = conn.execute(
+            text(
+                "INSERT INTO change (tenant_id, source_type, source_external_id, sync_status) "
+                "VALUES (:t, 'jira_issue', 'KAN-1', 'fresh') RETURNING id"
+            ),
+            {"t": tid},
+        ).scalar_one()
+        chg2 = conn.execute(
+            text(
+                "INSERT INTO change (tenant_id, source_type, source_external_id, sync_status) "
+                "VALUES (:t, 'jira_issue', 'SAMPLE-1', 'unknown') RETURNING id"
+            ),
+            {"t": tid},
+        ).scalar_one()
+
+        for chg_id, ext, status in (
+            (chg1, "KAN-1", "fresh"),
+            (chg1, "KAN-2", "stale"),
+            (chg2, "SAMPLE-DOC-1", "unknown"),
+        ):
+            ev_id = conn.execute(
+                text(
+                    "INSERT INTO evidence (tenant_id, source_type, source_external_id, "
+                    "content_hash, excerpt, observed_at, valid_from, evidence_type, sync_status) "
+                    "VALUES (:t, 'jira_issue', :ext, 'h', 'ex', :now, :now, 'direct_observation', "
+                    "CAST(:s AS sync_status_enum)) RETURNING id"
+                ),
+                {"t": tid, "ext": ext, "now": now, "s": status},
+            ).scalar_one()
+            conn.execute(
+                text(
+                    "INSERT INTO change_evidence (tenant_id, change_id, evidence_id) "
+                    "VALUES (:t, :c, :e)"
+                ),
+                {"t": tid, "c": chg_id, "e": ev_id},
+            )
+
+        scoped = get_sync_status(conn, change_id=chg1)
+        assert scoped.evidence.fresh == 1
+        assert scoped.evidence.stale == 1
+        assert scoped.evidence.unknown == 0
+
+        tenant_wide = get_sync_status(conn)
+        assert tenant_wide.evidence.fresh == 1
+        assert tenant_wide.evidence.stale == 1
+        assert tenant_wide.evidence.unknown == 1

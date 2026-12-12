@@ -663,9 +663,9 @@ def receive_forge_event(
 
 
 @app.get("/v1/sync/status", response_model=SyncStatusResponse)
-def sync_status(conn: TenantDB) -> SyncStatusResponse:
-    """Connector health and counts of fresh/stale/unknown/error items for the tenant."""
-    return get_sync_status(conn)
+def sync_status(conn: TenantDB, change_id: UUID | None = None) -> SyncStatusResponse:
+    """Connector health and counts of fresh/stale/unknown/error items (optionally per Change)."""
+    return get_sync_status(conn, change_id=change_id)
 
 
 @app.get("/v1/audit/verify", response_model=ChainVerifyResult)

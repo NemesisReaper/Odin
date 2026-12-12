@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -34,6 +35,7 @@ from services.api.decisions import record_observation, reevaluate_decisions_for_
 from services.api.errors import ApiError, ErrorCode
 from services.api.log import get_request_id, get_trace_id
 
+log = logging.getLogger("odin.api.sync")
 _audit = AuditWriter()
 MAX_LINKED_CONFLUENCE_PAGES = 10
 
@@ -350,6 +352,18 @@ async def refresh_change_sources(
         if pid not in all_page_ids:
             all_page_ids.append(pid)
     all_page_ids = all_page_ids[:MAX_LINKED_CONFLUENCE_PAGES]
+    log.info(
+        "refresh discovered linked sources",
+        extra={
+            "fields": {
+                "issue_key": issue.key,
+                "issue_links": issue.issue_links,
+                "adf_confluence_page_ids": issue.confluence_page_ids,
+                "remote_link_confluence_page_ids": remote_page_ids,
+                "total_confluence_pages_to_fetch": len(all_page_ids),
+            }
+        },
+    )
 
     now = datetime.now(UTC)
     created_count = 0
@@ -767,7 +781,7 @@ def ingest_forge_event(
     }
 
 
-def get_sync_status(conn: Connection) -> SyncStatusResponse:
+def get_sync_status(conn: Connection, *, change_id: UUID | None = None) -> SyncStatusResponse:
     health_rows = conn.execute(
         text(
             """
@@ -780,13 +794,31 @@ def get_sync_status(conn: Connection) -> SyncStatusResponse:
     ).mappings()
     connectors = [ConnectorHealthRecord.model_validate(dict(r)) for r in health_rows]
 
-    def _collect(sql: str) -> SyncStatusCounts:
-        rows = conn.execute(text(sql)).mappings()
+    def _collect(sql: str, params: dict[str, Any] | None = None) -> SyncStatusCounts:
+        rows = conn.execute(text(sql), params or {}).mappings()
         counts = {"fresh": 0, "stale": 0, "unknown": 0, "error": 0}
         for r in rows:
             if r["s"] in counts:
                 counts[r["s"]] = int(r["c"])
         return SyncStatusCounts(**counts)
+
+    if change_id is not None:
+        return SyncStatusResponse(
+            connectors=connectors,
+            changes=_collect(
+                "SELECT sync_status::text AS s, COUNT(*) AS c FROM change "
+                "WHERE id = :chg GROUP BY sync_status",
+                {"chg": change_id},
+            ),
+            evidence=_collect(
+                "SELECT e.sync_status::text AS s, COUNT(*) AS c "
+                "FROM evidence e "
+                "JOIN change_evidence ce ON ce.evidence_id = e.id AND ce.tenant_id = e.tenant_id "
+                "WHERE ce.change_id = :chg AND e.valid_until IS NULL "
+                "GROUP BY e.sync_status",
+                {"chg": change_id},
+            ),
+        )
 
     return SyncStatusResponse(
         connectors=connectors,

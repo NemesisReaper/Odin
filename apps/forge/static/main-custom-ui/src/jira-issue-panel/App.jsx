@@ -39,6 +39,11 @@ const BADGE_STYLES = {
   external: { background: '#F3F0FF', color: '#5E4DB2' },
   inferred: { background: '#FFF7D6', color: '#974F0C' },
   unresolved: { background: '#FFECEB', color: '#AE2A19' },
+  yes: { background: '#DCFFF1', color: '#216E4E' },
+  no: { background: '#FFECEB', color: '#AE2A19' },
+  active: { background: '#DCFFF1', color: '#216E4E' },
+  expired: { background: '#F1F2F4', color: '#44546F' },
+  revoked_frozen: { background: '#FFECEB', color: '#AE2A19' },
 };
 
 function StatusBadge({ status }) {
@@ -107,7 +112,7 @@ function App() {
         invokeRemote({ path: `/v1/changes/${changeId}`, method: 'GET' }),
         invokeRemote({ path: `/v1/changes/${changeId}/evidence`, method: 'GET' }),
         invokeRemote({ path: `/v1/changes/${changeId}/audit?limit=5&offset=0`, method: 'GET' }),
-        invokeRemote({ path: '/v1/sync/status', method: 'GET' }),
+        invokeRemote({ path: `/v1/sync/status?change_id=${changeId}`, method: 'GET' }),
         invokeRemote({ path: `/v1/changes/${changeId}/coordination`, method: 'GET' }),
         invokeRemote({ path: `/v1/changes/${changeId}/decisions`, method: 'GET' }),
         invokeRemote({ path: `/v1/changes/${changeId}/releases`, method: 'GET' }),
@@ -135,6 +140,7 @@ function App() {
       evidence: [],
       auditEvents: [],
       syncStatus: null,
+      impact: null,
       error: null,
     });
     setRefreshError(null);
@@ -203,6 +209,7 @@ function App() {
         coordination: details.coordination,
         decisions: details.decisions,
         releases: details.releases,
+        impact: details.impact,
         error: null,
       });
     } catch (err) {
@@ -247,6 +254,7 @@ function App() {
         coordination: details.coordination,
         decisions: details.decisions,
         releases: details.releases,
+        impact: details.impact,
       }));
     } catch (err) {
       setRefreshError(classifyThrownError(err));
@@ -895,16 +903,16 @@ function App() {
             >
               <div style={{ marginBottom: 4 }}>
                 <strong>{rel.version_label}</strong> · Ready:{' '}
-                <StatusBadge status={rel.dimensions.ready ? 'valid' : 'invalid'} /> · Blockers:{' '}
+                <StatusBadge status={rel.dimensions.ready ? 'yes' : 'no'} /> · Blockers:{' '}
                 <strong>{rel.dimensions.blocker_count}</strong> · Unknowns:{' '}
                 <strong>{rel.dimensions.unknown_count}</strong> · Oldest obs:{' '}
                 {rel.dimensions.freshness_oldest_age_seconds != null
                   ? `${rel.dimensions.freshness_oldest_age_seconds}s`
                   : '—'}{' '}
                 · Confidence:{' '}
-                {rel.dimensions.evidence_confidence != null
-                  ? rel.dimensions.evidence_confidence
-                  : '—'}
+                {rel.dimensions.evidence_all_seeded || rel.dimensions.evidence_confidence == null
+                  ? 'n/a'
+                  : `${rel.dimensions.evidence_confidence} (n=${rel.dimensions.evidence_sample_size ?? '?'})`}
               </div>
               {rel.rollback && (
                 <div style={{ marginBottom: 4 }}>
@@ -957,7 +965,7 @@ function App() {
       ) : (
         <div style={{ fontSize: 12 }}>
           <div style={{ fontWeight: 600, marginBottom: 4 }}>
-            Active / Frozen Leases ({coordination.leases.length})
+            Leases ({coordination.leases.length})
           </div>
           {coordination.leases.length === 0 ? (
             <div style={{ color: '#626F86', marginBottom: 6 }}>No leases on this Change.</div>
@@ -966,7 +974,7 @@ function App() {
               {coordination.leases.map((l) => (
                 <li key={l.id} style={{ marginBottom: 3 }}>
                   <code>{l.resource_path}</code> · <strong>{l.agent_name}</strong> ·{' '}
-                  <code>{l.status}</code> · fence <code>#{l.fencing_token}</code> · exp{' '}
+                  <StatusBadge status={l.status} /> · fence <code>#{l.fencing_token}</code> · exp{' '}
                   {l.expires_at}
                 </li>
               ))}

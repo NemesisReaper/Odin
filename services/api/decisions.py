@@ -967,6 +967,7 @@ def compute_readiness(
     unknowns: list[dict[str, Any]] = []
     oldest_obs_at: datetime | None = None
     confidences: list[float] = []
+    ev_seeded_flags: list[bool] = []
 
     # 1. Decision validity check.
     if change_id is not None:
@@ -1057,7 +1058,7 @@ def compute_readiness(
                 text(
                     """
                     SELECT e.id, e.evidence_type, e.provenance, e.confidence,
-                           e.observed_at, e.sync_status
+                           e.observed_at, e.sync_status, e.excerpt
                     FROM evidence e
                     JOIN change_evidence ce
                       ON ce.evidence_id = e.id AND ce.tenant_id = e.tenant_id
@@ -1071,6 +1072,14 @@ def compute_readiness(
         )
         test_ev = None
         for e in ev_rows:
+            excerpt_txt = str(e.get("excerpt") or "")
+            prov_obj = e["provenance"] if isinstance(e["provenance"], dict) else {}
+            is_seeded = (
+                "[SEEDED" in excerpt_txt
+                or "[SAMPLE]" in excerpt_txt
+                or bool(prov_obj.get("sample"))
+            )
+            ev_seeded_flags.append(is_seeded)
             if e["confidence"] is not None:
                 confidences.append(float(e["confidence"]))
             if oldest_obs_at is None or e["observed_at"] < oldest_obs_at:
@@ -1205,7 +1214,10 @@ def compute_readiness(
     freshness_age_s = (
         round((now - oldest_obs_at).total_seconds(), 1) if oldest_obs_at is not None else None
     )
-    avg_conf = round(sum(confidences) / len(confidences), 3) if confidences else None
+    all_seeded = bool(ev_seeded_flags) and all(ev_seeded_flags)
+    avg_conf = (
+        None if all_seeded or not confidences else round(sum(confidences) / len(confidences), 3)
+    )
 
     dimensions = {
         "ready": ready,
@@ -1213,6 +1225,8 @@ def compute_readiness(
         "unknown_count": len(unknowns),
         "freshness_oldest_age_seconds": freshness_age_s,
         "evidence_confidence": avg_conf,
+        "evidence_sample_size": len(confidences),
+        "evidence_all_seeded": all_seeded,
     }
     explanation = {
         "blockers": blockers,
