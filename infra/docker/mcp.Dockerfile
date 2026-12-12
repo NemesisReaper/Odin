@@ -15,7 +15,7 @@ COPY pyproject.toml uv.lock ./
 COPY services ./services
 COPY packages ./packages
 COPY intelligence ./intelligence
-RUN uv sync --frozen --no-dev --package odin-mcp-server --package odin-api
+RUN uv sync --frozen --no-dev --all-packages
 
 FROM python:3.12.10-slim-bookworm AS runtime
 

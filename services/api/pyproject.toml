@@ -7,6 +7,7 @@ dependencies = [
     "odin-policy",
     "odin-evidence",
     "odin-decision-drift",
+    "odin-dependency-analysis",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "pydantic-settings>=2.4",
@@ -26,3 +27,4 @@ package = false
 odin-policy = { workspace = true }
 odin-evidence = { workspace = true }
 odin-decision-drift = { workspace = true }
+odin-dependency-analysis = { workspace = true }
