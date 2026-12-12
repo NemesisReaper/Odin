@@ -68,6 +68,9 @@ erDiagram
 | `reassessment_task` *(0005)* | Deduplicated human reassessment task opened when validity becomes `potentially_stale` or `invalid` (`status`: `open`/`done`/`dismissed`). | `IX (tenant_id, decision_id, status)` |
 | `release` & `release_condition` *(0005)* | Release grouping (`change_id`, `version_label`, `rollback_analysis`) and required release conditions. | `IX (tenant_id, change_id)`, `UNIQUE (tenant_id, release_id, key)` |
 | `readiness_assessment` *(0005)* | Append-only multi-dimensional readiness snapshots (`dimensions`, `policy_version`, `explanation`). Insert-only. | `IX (tenant_id, release_id, computed_at DESC)` |
+| `ingest_token` *(0008)* | Scoped repository ingest credentials (`token_hash` SHA-256 only, `scope = 'graph:write'`, `expires_at`, `revoked_at`). Forced RLS; no `DELETE` for `odin_app`. | `UNIQUE (token_hash)`, `IX (tenant_id, repository_id)` |
+| `graph_snapshot`, `graph_node`, `graph_edge`, `architecture_declaration` *(0008)* | Immutable structural dependency graph snapshots (identifiers, paths, line numbers, edge resolutions, declared architecture — zero source code). Forced RLS; insert-only triggers. | `UNIQUE (tenant_id, repository_id, commit_sha)`, `IX (tenant_id, snapshot_id, src_key/dst_key)` |
+| `change_impact` *(0008)* | Append-only blast radius, hidden dependencies, and rule-violation impact summaries linked to a `change`. Forced RLS; insert-only. | `IX (tenant_id, change_id, computed_at DESC)` |
 
 ### `sync_status_enum` *(0003)*
 

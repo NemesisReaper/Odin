@@ -4,7 +4,7 @@ FORGE_DIR := apps/forge
 UI_DIR := $(FORGE_DIR)/static/main-custom-ui
 FORGE_ENV ?= development
 
-.PHONY: help up down test lint audit migrate openapi demo-collision demo-reset demo-drift demo-drift-reset smoke-prod prod-check build-prod-multiarch forge-build forge-deploy tunnel-url
+.PHONY: help up down test lint audit migrate openapi demo-collision demo-reset demo-drift demo-drift-reset demo-graph demo-graph-reset smoke-prod prod-check build-prod-multiarch forge-build forge-deploy tunnel-url
 
 help:
 	@grep -E '^[a-z-]+:' Makefile | cut -d: -f1
@@ -56,6 +56,12 @@ demo-drift:    ## Run the KAN-1 decision drift & release readiness demo
 
 demo-drift-reset: ## Remove only the seeded drift decisions, releases, and observations
 	PYTHONPATH=. uv run python scripts/demo_drift.py --reset
+
+demo-graph:    ## Run the KAN-1 dependency graph, hidden dep & violation demo
+	PYTHONPATH=. uv run python scripts/demo_graph.py
+
+demo-graph-reset: ## Remove only the seeded graph demo data
+	PYTHONPATH=. uv run python scripts/demo_graph.py --reset
 
 tunnel-url:    ## Print the current Cloudflare quick-tunnel URL (profile dev)
 	@docker compose logs tunnel 2>&1 | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -1
