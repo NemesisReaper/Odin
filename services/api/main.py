@@ -34,6 +34,7 @@ from services.api.db import check_db, tenant_transaction
 from services.api.decision_routes import router as decision_router
 from services.api.errors import ApiError, ErrorCode, install_error_handlers
 from services.api.governance_routes import router as governance_router
+from services.api.graph_routes import router as graph_router
 from services.api.idempotency import (
     compute_request_fingerprint,
     lookup_idempotency,
@@ -75,6 +76,7 @@ install_error_handlers(app)
 app.include_router(admin_router)
 app.include_router(governance_router)
 app.include_router(decision_router)
+app.include_router(graph_router)
 
 _audit = AuditWriter()
 

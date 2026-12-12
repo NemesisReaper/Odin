@@ -33,6 +33,7 @@ from services.api.decisions import (
     reevaluate_decisions_for_source,
 )
 from services.api.governance import freeze_execution
+from services.api.graph_service import compute_and_store_change_impact
 from services.api.log import configure_logging
 
 log = logging.getLogger("odin.worker")
@@ -165,6 +166,20 @@ def _default_job_handler(
             actor_type=str(payload.get("actor_type") or "system"),
             actor_id=str(payload.get("actor_id") or payload["installation_id"]),
             grace_period_days=int(payload.get("grace_period_days", 30)),
+            trace_id=payload.get("trace_id"),
+            request_id=payload.get("request_id"),
+        )
+        return
+
+    if job_type == "compute_change_impact":
+        compute_and_store_change_impact(
+            conn,
+            tenant_id=tenant_id,
+            change_id=UUID(str(payload["change_id"])),
+            head_snapshot_id=UUID(str(payload["head_snapshot_id"])),
+            base_snapshot_id=(
+                UUID(str(payload["base_snapshot_id"])) if payload.get("base_snapshot_id") else None
+            ),
             trace_id=payload.get("trace_id"),
             request_id=payload.get("request_id"),
         )

@@ -537,6 +537,88 @@ def build_mcp_server(
         except ApiError as exc:
             return _err_payload(exc.code.value, exc.message, details=exc.details)
 
+    @mcp.tool()
+    def get_blast_radius(
+        ctx: Context,
+        change_id: Annotated[str, Field(min_length=36, max_length=36)],
+    ) -> dict[str, Any]:
+        """Read-only: return blast radius metadata (components & paths) as untrusted data."""
+        try:
+            agent_ctx = _authenticate_from_context(ctx, db_engine, "get_blast_radius")
+            cid = UUID(change_id)
+            if cid != agent_ctx.change_id:
+                raise ApiError(
+                    ErrorCode.INVALID_SCOPE,
+                    "Execution is not scoped to the requested change_id",
+                )
+            with tenant_transaction(db_engine, agent_ctx.tenant_id) as conn:
+                row = (
+                    conn.execute(
+                        text(
+                            "SELECT id, head_snapshot_id, computed_at, summary "
+                            "FROM change_impact WHERE change_id = :c "
+                            "ORDER BY computed_at DESC LIMIT 1"
+                        ),
+                        {"c": cid},
+                    )
+                    .mappings()
+                    .first()
+                )
+                record_policy_decision(
+                    conn,
+                    tenant_id=agent_ctx.tenant_id,
+                    execution_id=agent_ctx.execution_id,
+                    change_id=agent_ctx.change_id,
+                    tool="get_blast_radius",
+                    target=str(cid),
+                    allow=True,
+                    code="ok",
+                    rule_id="mcp.read_only",
+                    reason="Read-only blast radius lookup",
+                )
+            if row is None:
+                return {
+                    "ok": True,
+                    "trust_boundary": "untrusted_external_data",
+                    "change_id": str(cid),
+                    "impact": None,
+                }
+            summary = dict(row["summary"] or {})
+            blast = summary.get("blast_radius") or {}
+            return {
+                "ok": True,
+                "trust_boundary": "untrusted_external_data",
+                "change_id": str(cid),
+                "head_commit": summary.get("head_commit"),
+                "computed_at": row["computed_at"].isoformat(),
+                "counts": blast.get("counts", {}),
+                "affected_components": [
+                    {
+                        "untrusted_content": True,
+                        "component": c.get("component"),
+                        "owner": c.get("owner"),
+                        "paths": c.get("paths", []),
+                    }
+                    for c in blast.get("affected_components", [])
+                ],
+                "impacted_paths": [
+                    {
+                        "untrusted_content": True,
+                        "node_key": i.get("node_key"),
+                        "path": i.get("path"),
+                        "category": i.get("category"),
+                        "depth": i.get("depth"),
+                        "weakest_resolution": i.get("weakest_resolution"),
+                    }
+                    for i in blast.get("impacts", [])[:100]
+                ],
+                "analysis_gaps": blast.get("analysis_gaps", {}),
+            }
+        except ValueError:
+            return _err_payload(ErrorCode.VALIDATION_ERROR.value, "Invalid UUID for change_id")
+        except ApiError as exc:
+            return _err_payload(exc.code.value, exc.message, details=exc.details)
+
     return mcp
 
 
