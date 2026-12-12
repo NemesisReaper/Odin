@@ -57,6 +57,11 @@ services:
   worker:
     image: odin-api:dev
     command: ["python", "-m", "services.api.worker"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from services.api.db import check_db; ok, _ = check_db(); raise SystemExit(0 if ok else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://odin_app:change-me-locally@db:5432/odin}
       FORGE_APP_ID: ${FORGE_APP_ID:?set FORGE_APP_ID in .env}
