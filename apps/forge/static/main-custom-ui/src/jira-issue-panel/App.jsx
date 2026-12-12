@@ -33,6 +33,12 @@ const BADGE_STYLES = {
   violated: { background: '#FFECEB', color: '#AE2A19' },
   hold: { background: '#FFECEB', color: '#AE2A19' },
   irreversible: { background: '#FFECEB', color: '#AE2A19' },
+  static: { background: '#DCFFF1', color: '#216E4E' },
+  direct: { background: '#DCFFF1', color: '#216E4E' },
+  indirect: { background: '#E9F2FF', color: '#0055CC' },
+  external: { background: '#F3F0FF', color: '#5E4DB2' },
+  inferred: { background: '#FFF7D6', color: '#974F0C' },
+  unresolved: { background: '#FFECEB', color: '#AE2A19' },
 };
 
 function StatusBadge({ status }) {
@@ -67,6 +73,7 @@ function App() {
     coordination: null,
     decisions: null,
     releases: [],
+    impact: null,
     error: null,
   });
   const [refreshing, setRefreshing] = useState(false);
@@ -85,17 +92,27 @@ function App() {
   const [sampleBusy, setSampleBusy] = useState(false);
   const [sampleMsg, setSampleMsg] = useState(null);
   const [sampleErr, setSampleErr] = useState(null);
+  const [expandedImpactKey, setExpandedImpactKey] = useState(null);
+  const [showRepoForm, setShowRepoForm] = useState(false);
+  const [repoName, setRepoName] = useState('');
+  const [repoProvider, setRepoProvider] = useState('local');
+  const [repoBusy, setRepoBusy] = useState(false);
+  const [repoErr, setRepoErr] = useState(null);
+  const [createdToken, setCreatedToken] = useState(null);
+  const [copiedToken, setCopiedToken] = useState(false);
 
   const fetchChangeDetails = useCallback(async (changeId) => {
-    const [changeRes, evRes, auditRes, syncRes, coordRes, decRes, relRes] = await Promise.all([
-      invokeRemote({ path: `/v1/changes/${changeId}`, method: 'GET' }),
-      invokeRemote({ path: `/v1/changes/${changeId}/evidence`, method: 'GET' }),
-      invokeRemote({ path: `/v1/changes/${changeId}/audit?limit=5&offset=0`, method: 'GET' }),
-      invokeRemote({ path: '/v1/sync/status', method: 'GET' }),
-      invokeRemote({ path: `/v1/changes/${changeId}/coordination`, method: 'GET' }),
-      invokeRemote({ path: `/v1/changes/${changeId}/decisions`, method: 'GET' }),
-      invokeRemote({ path: `/v1/changes/${changeId}/releases`, method: 'GET' }),
-    ]);
+    const [changeRes, evRes, auditRes, syncRes, coordRes, decRes, relRes, impactRes] =
+      await Promise.all([
+        invokeRemote({ path: `/v1/changes/${changeId}`, method: 'GET' }),
+        invokeRemote({ path: `/v1/changes/${changeId}/evidence`, method: 'GET' }),
+        invokeRemote({ path: `/v1/changes/${changeId}/audit?limit=5&offset=0`, method: 'GET' }),
+        invokeRemote({ path: '/v1/sync/status', method: 'GET' }),
+        invokeRemote({ path: `/v1/changes/${changeId}/coordination`, method: 'GET' }),
+        invokeRemote({ path: `/v1/changes/${changeId}/decisions`, method: 'GET' }),
+        invokeRemote({ path: `/v1/changes/${changeId}/releases`, method: 'GET' }),
+        invokeRemote({ path: `/v1/changes/${changeId}/impact`, method: 'GET' }),
+      ]);
 
     return {
       change: changeRes.status >= 200 && changeRes.status < 300 ? changeRes.body : null,
@@ -105,6 +122,7 @@ function App() {
       coordination: coordRes.status >= 200 && coordRes.status < 300 ? coordRes.body : null,
       decisions: decRes.status >= 200 && decRes.status < 300 ? decRes.body : null,
       releases: relRes.status >= 200 && relRes.status < 300 ? relRes.body?.releases || [] : [],
+      impact: impactRes.status >= 200 && impactRes.status < 300 ? impactRes.body?.impact || null : null,
     };
   }, []);
 
@@ -416,9 +434,62 @@ function App() {
     );
   }
 
-  const { whoami, change, evidence, auditEvents, syncStatus, coordination, decisions, releases } =
-    state;
+  const {
+    whoami,
+    change,
+    evidence,
+    auditEvents,
+    syncStatus,
+    coordination,
+    decisions,
+    releases,
+    impact,
+  } = state;
   const currentDecision = decisions?.current || null;
+
+  const handleRegisterRepoAndToken = async (e) => {
+    e.preventDefault();
+    if (!repoName.trim()) return;
+    setRepoBusy(true);
+    setRepoErr(null);
+    setCreatedToken(null);
+    setCopiedToken(false);
+    try {
+      const regRes = await invokeRemote({
+        path: '/v1/repositories',
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': `repo-reg-${repoName.trim()}-${Date.now()}`,
+        },
+        body: JSON.stringify({ name: repoName.trim(), provider: repoProvider }),
+      });
+      if (regRes.status < 200 || regRes.status >= 300) {
+        setRepoErr(extractResponseError(regRes));
+        return;
+      }
+      const repoId = regRes.body.id;
+      const tokRes = await invokeRemote({
+        path: `/v1/repositories/${repoId}/ingest-tokens`,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': `ing-tok-${repoId}-${Date.now()}`,
+        },
+        body: JSON.stringify({ label: 'panel-indexer', ttl_days: 30 }),
+      });
+      if (tokRes.status < 200 || tokRes.status >= 300) {
+        setRepoErr(extractResponseError(tokRes));
+        return;
+      }
+      setCreatedToken({ repoId, repoName: repoName.trim(), token: tokRes.body.token });
+      setRepoName('');
+    } catch (err) {
+      setRepoErr(classifyThrownError(err));
+    } finally {
+      setRepoBusy(false);
+    }
+  };
   const { tenant, app, principal } = whoami;
   const hasRefreshed = Boolean(change?.source_verified || evidence.length > 0);
   const hasDecision = Boolean(currentDecision);
@@ -982,6 +1053,203 @@ function App() {
           )}
         </div>
       )}
+
+      {/* Impact & Blast Radius Section (Step 6) */}
+      <div style={{ marginTop: 14, paddingTop: 10, borderTop: '1px solid #DFE1E6' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+          <div style={{ fontWeight: 600 }}>Impact &amp; Dependency Graph (Static Analysis)</div>
+          <button
+            type="button"
+            onClick={() => setShowRepoForm((v) => !v)}
+            style={{ padding: '2px 8px', fontSize: 12, cursor: 'pointer' }}
+          >
+            {showRepoForm ? 'Hide repo setup' : 'Register repo & ingest token'}
+          </button>
+        </div>
+
+        {showRepoForm && (
+          <form
+            onSubmit={handleRegisterRepoAndToken}
+            style={{ padding: 10, marginBottom: 10, background: '#F7F8F9', borderRadius: 4, border: '1px solid #DFE1E6' }}
+          >
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+              <input
+                type="text"
+                placeholder="Repository name (e.g. demo-payments)"
+                value={repoName}
+                onChange={(e) => setRepoName(e.target.value)}
+                style={{ flex: 1, minWidth: 160, padding: 4 }}
+                required
+              />
+              <select
+                value={repoProvider}
+                onChange={(e) => setRepoProvider(e.target.value)}
+                style={{ padding: 4 }}
+              >
+                <option value="local">local</option>
+                <option value="bitbucket">bitbucket</option>
+                <option value="github">github</option>
+              </select>
+              <button type="submit" disabled={repoBusy} style={{ padding: '4px 10px', cursor: 'pointer' }}>
+                {repoBusy ? 'Creating…' : 'Create token'}
+              </button>
+            </div>
+            {repoErr && (
+              <div style={{ color: '#AE2A19', fontSize: 12 }}>
+                Error <code>{repoErr.code}</code>: {repoErr.message}
+              </div>
+            )}
+            {createdToken && (
+              <div style={{ marginTop: 8, padding: 8, background: '#DCFFF1', borderRadius: 4, fontSize: 12 }}>
+                <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                  Ingest token created (shown ONCE — store safely):
+                </div>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6 }}>
+                  <code style={{ wordBreak: 'break-all' }}>{createdToken.token}</code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(createdToken.token);
+                      setCopiedToken(true);
+                    }}
+                  >
+                    {copiedToken ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+                <div>Run locally or in CI (uploads edges only, zero source code):</div>
+                <pre style={{ margin: '4px 0 0', padding: 6, background: '#FFFFFF', overflowX: 'auto' }}>
+{`export ODIN_INGEST_TOKEN="${createdToken.token}"
+python tools/odin-index/odin_index.py diff \\
+  --repo . --base HEAD~1 --head HEAD \\
+  --repo-id ${createdToken.repoId} \\
+  --upload <YOUR_ODIN_API_URL>`}
+                </pre>
+              </div>
+            )}
+          </form>
+        )}
+
+        {!impact ? (
+          <div style={{ color: '#626F86', fontSize: 12 }}>
+            No dependency graph snapshot linked to this Change yet. Register a repository and run{' '}
+            <code>odin-index diff</code> on a commit referencing this issue key.
+          </div>
+        ) : (
+          <div>
+            <div style={{ fontSize: 12, color: '#44546F', marginBottom: 8 }}>
+              Head: <code>{impact.head_commit?.slice(0, 10) || '—'}</code> · Base:{' '}
+              <code>{impact.base_commit?.slice(0, 10) || '—'}</code> · Snapshot:{' '}
+              {impact.snapshot_created_at || impact.computed_at || '—'}
+            </div>
+
+            {/* Affected Components */}
+            <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 4 }}>
+              Affected Components ({(impact.blast_radius?.affected_components || []).length})
+            </div>
+            {(impact.blast_radius?.affected_components || []).length === 0 ? (
+              <div style={{ color: '#626F86', fontSize: 12, marginBottom: 8 }}>No downstream components impacted.</div>
+            ) : (
+              <ul style={{ margin: '0 0 8px', paddingLeft: 18, fontSize: 12 }}>
+                {(impact.blast_radius?.affected_components || []).map((c) => (
+                  <li key={c.component}>
+                    <strong>{c.component}</strong> (owner: {c.owner || 'unassigned'}) — direct:{' '}
+                    {c.direct_count}, indirect: {c.indirect_count}, inferred: {c.inferred_count}
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {/* Expandable Impact Paths */}
+            <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 4 }}>
+              Impacted Nodes ({(impact.blast_radius?.impacts || []).length})
+            </div>
+            {(impact.blast_radius?.impacts || []).slice(0, 15).map((imp) => {
+              const isOpen = expandedImpactKey === imp.node_key;
+              return (
+                <div
+                  key={imp.node_key}
+                  style={{ marginBottom: 4, padding: 6, background: '#F7F8F9', borderRadius: 3, fontSize: 12 }}
+                >
+                  <div
+                    style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer' }}
+                    onClick={() => setExpandedImpactKey(isOpen ? null : imp.node_key)}
+                  >
+                    <span>
+                      <code>{imp.node_key}</code>{' '}
+                      <StatusBadge status={imp.category} />{' '}
+                      <StatusBadge status={imp.weakest_resolution} />{' '}
+                      <span style={{ color: '#626F86' }}>(depth {imp.depth})</span>
+                    </span>
+                    <span style={{ color: '#0C66E4' }}>{isOpen ? 'Hide path' : 'Show path'}</span>
+                  </div>
+                  {isOpen && (
+                    <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                      {(imp.path_edges || []).map((edge, idx) => (
+                        <li key={idx}>
+                          <code>{edge.src_key}</code> —[{edge.relation}]→ <code>{edge.dst_key}</code>{' '}
+                          <StatusBadge status={edge.resolution} />{' '}
+                          <span style={{ color: '#626F86' }}>
+                            ({edge.file}:{edge.line_start}-{edge.line_end})
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* Hidden Dependencies */}
+            <div style={{ fontWeight: 600, fontSize: 12, marginTop: 8, marginBottom: 4 }}>
+              Hidden Dependencies (Discovered, Not Declared:{' '}
+              {(impact.hidden_dependencies?.discovered_not_declared || []).length})
+            </div>
+            {(impact.hidden_dependencies?.discovered_not_declared || []).length === 0 ? (
+              <div style={{ color: '#626F86', fontSize: 12 }}>None detected.</div>
+            ) : (
+              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12 }}>
+                {(impact.hidden_dependencies?.discovered_not_declared || []).map((hd, idx) => (
+                  <li key={idx} style={{ color: '#974F0C' }}>
+                    <strong>{hd.from_component}</strong> → <strong>{hd.to_component}</strong> via{' '}
+                    <code>{hd.file}:{hd.line_start}</code>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {/* Architecture Violations */}
+            <div style={{ fontWeight: 600, fontSize: 12, marginTop: 8, marginBottom: 4 }}>
+              Architecture Violations (New: {(impact.violations?.new_violations || []).length},
+              Baseline: {(impact.violations?.baseline_violations || []).length})
+            </div>
+            {(impact.violations?.new_violations || []).length === 0 ? (
+              <div style={{ color: '#626F86', fontSize: 12 }}>No new rule violations introduced.</div>
+            ) : (
+              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12 }}>
+                {(impact.violations?.new_violations || []).map((v) => (
+                  <li key={v.fingerprint} style={{ color: '#AE2A19' }}>
+                    <code>{v.rule_id}</code> ({v.severity}): {v.description} at{' '}
+                    <code>{v.edge?.file}:{v.edge?.line_start}</code> — introduced by{' '}
+                    <code>{v.introduced_by_commit?.slice(0, 10)}</code>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {/* Analysis Gaps */}
+            <div style={{ fontWeight: 600, fontSize: 12, marginTop: 8, marginBottom: 4 }}>
+              Analysis Gaps
+            </div>
+            <div style={{ fontSize: 12, color: '#44546F' }}>
+              Static analysis only (Python &amp; TS/JS; no runtime tracing). Truncated:{' '}
+              {impact.blast_radius?.analysis_gaps?.truncated ? 'YES' : 'no'} · Unresolved edges:{' '}
+              {(impact.blast_radius?.analysis_gaps?.unresolved_edges || []).length} · Skipped files:{' '}
+              {(impact.blast_radius?.analysis_gaps?.skipped_files || []).length} · Unsupported languages:{' '}
+              {(impact.blast_radius?.analysis_gaps?.unsupported_languages || []).length}
+            </div>
+          </div>
+        )}
+      </div>
 
       <div style={{ fontWeight: 600, marginTop: 14, marginBottom: 6 }}>
         Recent Audit Events (last {auditEvents.length})
