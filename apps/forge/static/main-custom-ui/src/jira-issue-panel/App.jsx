@@ -45,6 +45,8 @@ const BADGE_STYLES = {
   expired: { background: '#F1F2F4', color: '#44546F' },
   revoked_frozen: { background: '#FFECEB', color: '#AE2A19' },
   traced: { background: '#DCFFF1', color: '#216E4E' },
+  traced_inferred: { background: '#FFF7D6', color: '#974F0C' },
+  'traced (inferred, declared coverage)': { background: '#FFF7D6', color: '#974F0C' },
   partial: { background: '#E9F2FF', color: '#0055CC' },
   gap: { background: '#FFECEB', color: '#AE2A19' },
   ambiguous: { background: '#FFF7D6', color: '#974F0C' },
@@ -486,13 +488,43 @@ function App() {
     }
   };
 
+  const handleConfirmImplLink = async (reqId, sym) => {
+    if (!state.change?.id || !sym?.node_key || reqBusy) return;
+    setReqBusy(true);
+    setReqError(null);
+    try {
+      const res = await invokeRemote({
+        path: `/v1/changes/${state.change.id}/traceability/confirm-impl`,
+        method: 'POST',
+        headers: { 'Idempotency-Key': `confirm-impl:${reqId}:${sym.node_key}:${Date.now()}` },
+        body: {
+          req_id: reqId,
+          target_key: sym.node_key,
+          evidence_file: sym.file || null,
+          line_start: sym.line_start || null,
+        },
+      });
+      if (res.status < 200 || res.status >= 300) {
+        setReqError(extractResponseError(res));
+        return;
+      }
+      const details = await fetchChangeDetails(state.change.id);
+      setState((prev) => ({ ...prev, ...details }));
+    } catch (err) {
+      setReqError(classifyThrownError(err));
+    } finally {
+      setReqBusy(false);
+    }
+  };
+
   const handleSampleData = async (action) => {
     setSampleBusy(true);
     setSampleErr(null);
     setSampleMsg(null);
     try {
+      const qs = state.change?.id ? `?change_id=${state.change.id}` : '';
       const res = await invokeRemote({
-        path: '/v1/admin/sample-data',
+        path: `/v1/admin/sample-data${qs}`,
         method: action === 'load' ? 'POST' : 'DELETE',
         headers: {
           'Idempotency-Key': `sample-${action}-${state.whoami?.tenant?.id || 'site'}-${Date.now()}`,
@@ -1010,9 +1042,11 @@ function App() {
                   ? `${rel.dimensions.freshness_oldest_age_seconds}s`
                   : '—'}{' '}
                 · Confidence:{' '}
-                {rel.dimensions.evidence_all_seeded || rel.dimensions.evidence_confidence == null
-                  ? 'n/a'
-                  : `${rel.dimensions.evidence_confidence} (n=${rel.dimensions.evidence_sample_size ?? '?'})`}
+                {rel.dimensions.evidence_all_seeded
+                  ? 'n/a (seeded)'
+                  : rel.dimensions.evidence_confidence == null
+                    ? 'n/a'
+                    : `${rel.dimensions.evidence_confidence} (n=${rel.dimensions.evidence_sample_size ?? '?'})`}
               </div>
               {rel.rollback && (
                 <div style={{ marginBottom: 4 }}>
@@ -1441,7 +1475,21 @@ python tools/odin-index/odin_index.py diff \\
 
             {state.requirements.traceability?.rows?.length === 0 ? (
               <div style={{ color: '#626F86', marginBottom: 6 }}>
-                No Acceptance Criteria heading found in Jira issue text (none invented).
+                <div>
+                  No <code>Acceptance criteria</code> heading found in Jira issue text (none
+                  invented). Add a section like:
+                </div>
+                <pre
+                  style={{
+                    margin: '4px 0 0',
+                    padding: 6,
+                    background: '#F7F8F9',
+                    borderRadius: 3,
+                    fontSize: 11,
+                  }}
+                >
+                  {'Acceptance criteria\n1. Refresh tokens expire after 7 days.\n2. Revoked tokens are rejected within 60 seconds.'}
+                </pre>
               </div>
             ) : (
               <>
@@ -1480,6 +1528,22 @@ python tools/odin-index/odin_index.py diff \\
                           </td>
                           <td style={{ padding: '4px 6px' }}>
                             <StatusBadge status={row.implementation} />
+                            {row.implementation === 'inferred' &&
+                              row.implementation_symbols?.length > 0 && (
+                                <button
+                                  type="button"
+                                  disabled={reqBusy}
+                                  style={{ marginLeft: 4, fontSize: 10 }}
+                                  onClick={() =>
+                                    handleConfirmImplLink(
+                                      row.req_id,
+                                      row.implementation_symbols[0]
+                                    )
+                                  }
+                                >
+                                  Confirm impl
+                                </button>
+                              )}
                           </td>
                           <td style={{ padding: '4px 6px' }}>
                             {row.tests === 'covers_present'
@@ -1487,7 +1551,7 @@ python tools/odin-index/odin_index.py diff \\
                               : 'none'}
                           </td>
                           <td style={{ padding: '4px 6px' }}>
-                            <StatusBadge status={row.state} />
+                            <StatusBadge status={row.display_state || row.state} />
                           </td>
                         </tr>
                       );

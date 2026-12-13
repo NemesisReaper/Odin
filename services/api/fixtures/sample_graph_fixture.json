@@ -1,0 +1,97 @@
+{
+  "base": {
+    "commit_sha": "1111111111111111111111111111111111111111",
+    "parent_sha": null,
+    "indexer_version": "0.2.0",
+    "nodes": [
+      {"node_key": "sample/contracts/claims.py", "kind": "file", "path": "sample/contracts/claims.py", "language": "python", "component": "contracts", "line_start": 1, "line_end": 10},
+      {"node_key": "sample/auth_service/claims.py", "kind": "file", "path": "sample/auth_service/claims.py", "language": "python", "component": "auth-service", "line_start": 1, "line_end": 12},
+      {"node_key": "sample/auth_service/claims.py::build_claims", "kind": "function", "path": "sample/auth_service/claims.py", "symbol": "build_claims", "language": "python", "component": "auth-service", "line_start": 3, "line_end": 8},
+      {"node_key": "sample/api_gateway/middleware.py", "kind": "file", "path": "sample/api_gateway/middleware.py", "language": "python", "component": "api-gateway", "line_start": 1, "line_end": 10},
+      {"node_key": "sample/api_gateway/router.py", "kind": "file", "path": "sample/api_gateway/router.py", "language": "python", "component": "api-gateway", "line_start": 1, "line_end": 8}
+    ],
+    "edges": [
+      {"src_key": "sample/auth_service/claims.py", "dst_key": "sample/contracts/claims.py", "relation": "imports", "resolution": "static", "file": "sample/auth_service/claims.py", "line_start": 1, "line_end": 1},
+      {"src_key": "sample/api_gateway/middleware.py", "dst_key": "sample/contracts/claims.py", "relation": "imports", "resolution": "static", "file": "sample/api_gateway/middleware.py", "line_start": 1, "line_end": 1},
+      {"src_key": "sample/api_gateway/router.py", "dst_key": "sample/api_gateway/middleware.py", "relation": "imports", "resolution": "static", "file": "sample/api_gateway/router.py", "line_start": 1, "line_end": 1}
+    ],
+    "changed_nodes": [],
+    "jira_keys": [],
+    "architecture": {
+      "components": [
+        {"name": "contracts", "paths": ["sample/contracts/**"], "owner": "platform-arch"},
+        {"name": "auth-service", "paths": ["sample/auth_service/**"], "owner": "auth-team"},
+        {"name": "api-gateway", "paths": ["sample/api_gateway/**"], "owner": "edge-team"}
+      ],
+      "allowed_deps": {
+        "api-gateway": ["contracts"],
+        "auth-service": ["contracts"]
+      },
+      "rules": [
+        {
+          "id": "no-gateway-to-auth-internals",
+          "kind": "forbidden_import",
+          "severity": "high",
+          "from_component": "api-gateway",
+          "to_component": "auth-service",
+          "description": "[SAMPLE] api-gateway must depend only on contracts, never auth-service internals"
+        }
+      ]
+    },
+    "truncated": false,
+    "skipped_files": []
+  },
+  "head": {
+    "commit_sha": "2222222222222222222222222222222222222222",
+    "parent_sha": "1111111111111111111111111111111111111111",
+    "indexer_version": "0.2.0",
+    "nodes": [
+      {"node_key": "sample/contracts/claims.py", "kind": "file", "path": "sample/contracts/claims.py", "language": "python", "component": "contracts", "line_start": 1, "line_end": 10},
+      {"node_key": "sample/auth_service/claims.py", "kind": "file", "path": "sample/auth_service/claims.py", "language": "python", "component": "auth-service", "line_start": 1, "line_end": 14},
+      {"node_key": "sample/auth_service/claims.py::build_claims", "kind": "function", "path": "sample/auth_service/claims.py", "symbol": "build_claims", "language": "python", "component": "auth-service", "line_start": 3, "line_end": 10},
+      {"node_key": "sample/auth_service/revocation.py", "kind": "file", "path": "sample/auth_service/revocation.py", "language": "python", "component": "auth-service", "line_start": 1, "line_end": 6},
+      {"node_key": "sample/auth_service/revocation.py::is_revoked", "kind": "function", "path": "sample/auth_service/revocation.py", "symbol": "is_revoked", "language": "python", "component": "auth-service", "line_start": 3, "line_end": 5},
+      {"node_key": "sample/api_gateway/middleware.py", "kind": "file", "path": "sample/api_gateway/middleware.py", "language": "python", "component": "api-gateway", "line_start": 1, "line_end": 14},
+      {"node_key": "sample/api_gateway/router.py", "kind": "file", "path": "sample/api_gateway/router.py", "language": "python", "component": "api-gateway", "line_start": 1, "line_end": 8},
+      {"node_key": "tests/test_sample_claims.py", "kind": "file", "path": "tests/test_sample_claims.py", "language": "python", "component": null, "line_start": 1, "line_end": 10},
+      {"node_key": "tests/test_sample_claims.py::test_expiry", "kind": "function", "path": "tests/test_sample_claims.py", "symbol": "test_expiry", "language": "python", "component": null, "line_start": 4, "line_end": 8}
+    ],
+    "edges": [
+      {"src_key": "sample/auth_service/claims.py", "dst_key": "sample/contracts/claims.py", "relation": "imports", "resolution": "static", "file": "sample/auth_service/claims.py", "line_start": 1, "line_end": 1},
+      {"src_key": "sample/api_gateway/middleware.py", "dst_key": "sample/contracts/claims.py", "relation": "imports", "resolution": "static", "file": "sample/api_gateway/middleware.py", "line_start": 1, "line_end": 1},
+      {"src_key": "sample/api_gateway/middleware.py", "dst_key": "sample/auth_service/claims.py", "relation": "imports", "resolution": "static", "file": "sample/api_gateway/middleware.py", "line_start": 2, "line_end": 2},
+      {"src_key": "sample/api_gateway/router.py", "dst_key": "sample/api_gateway/middleware.py", "relation": "imports", "resolution": "static", "file": "sample/api_gateway/router.py", "line_start": 1, "line_end": 1},
+      {"src_key": "tests/test_sample_claims.py", "dst_key": "sample/auth_service/claims.py", "relation": "imports", "resolution": "static", "file": "tests/test_sample_claims.py", "line_start": 2, "line_end": 2},
+      {"src_key": "tests/test_sample_claims.py::test_expiry", "dst_key": "__ISSUE_KEY__#AC1", "relation": "covers", "resolution": "static", "file": "tests/test_sample_claims.py", "line_start": 4, "line_end": 4}
+    ],
+    "changed_nodes": [
+      "sample/auth_service/claims.py::build_claims",
+      "sample/auth_service/revocation.py::is_revoked",
+      "sample/api_gateway/middleware.py"
+    ],
+    "jira_keys": ["__ISSUE_KEY__"],
+    "architecture": {
+      "components": [
+        {"name": "contracts", "paths": ["sample/contracts/**"], "owner": "platform-arch"},
+        {"name": "auth-service", "paths": ["sample/auth_service/**"], "owner": "auth-team"},
+        {"name": "api-gateway", "paths": ["sample/api_gateway/**"], "owner": "edge-team"}
+      ],
+      "allowed_deps": {
+        "api-gateway": ["contracts"],
+        "auth-service": ["contracts"]
+      },
+      "rules": [
+        {
+          "id": "no-gateway-to-auth-internals",
+          "kind": "forbidden_import",
+          "severity": "high",
+          "from_component": "api-gateway",
+          "to_component": "auth-service",
+          "description": "[SAMPLE] api-gateway must depend only on contracts, never auth-service internals"
+        }
+      ]
+    },
+    "truncated": false,
+    "skipped_files": []
+  }
+}

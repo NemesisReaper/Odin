@@ -301,6 +301,24 @@ def compute_change_traceability(
         .all()
     ]
 
+    has_test_result = bool(
+        conn.execute(
+            text(
+                """
+                SELECT 1
+                FROM evidence e
+                JOIN change_evidence ce
+                  ON ce.evidence_id = e.id AND ce.tenant_id = e.tenant_id
+                WHERE ce.change_id = :cid
+                  AND e.evidence_type = 'test_result'
+                  AND e.valid_until IS NULL
+                LIMIT 1
+                """
+            ),
+            {"cid": change_id},
+        ).scalar_one_or_none()
+    )
+
     matrix = compute_traceability_matrix(
         issue_key=change["source_external_id"],
         criteria=criteria,
@@ -309,6 +327,7 @@ def compute_change_traceability(
         changed_nodes=changed_nodes,
         graph_edges=dep_edges,
         explicit_code_links=explicit_links,
+        has_test_result_evidence=has_test_result,
         snapshot_id=str(snap["id"]),
         snapshot_version=int(snap["version"]),
     )
@@ -408,7 +427,9 @@ def sync_requirement_findings(
         .mappings()
         .all()
     )
+    ambiguous_req_ids: set[str] = set()
     for cl in open_clars:
+        ambiguous_req_ids.add(str(cl["req_id"]).upper())
         fp = _fingerprint(
             f"req_ambiguous:{change_id}:{cl['req_id']}:{cl['rule_id']}:"
             f"{cl['span_start']}:{cl['span_end']}"
@@ -433,10 +454,12 @@ def sync_requirement_findings(
         )
 
     # 2. Untested requirement findings from traceability matrix.
+    #    Collapse duplicates: a criterion already flagged ambiguous does NOT also emit
+    #    `requirement_untested`.
     matrix = compute_change_traceability(conn, tenant_id=tenant_id, change_id=change_id)
     if matrix is not None:
         for row in matrix.get("rows", []):
-            if row["tests"] == "none":
+            if row["tests"] == "none" and str(row["req_id"]).upper() not in ambiguous_req_ids:
                 fp = _fingerprint(f"req_untested:{change_id}:{row['req_id']}")
                 active_fps.add(fp)
                 _upsert_requirement_finding(
@@ -891,3 +914,119 @@ def resolve_clarification(
         },
     )
     return _serialize_clarification(updated)
+
+
+def confirm_implementation_link(
+    conn: Connection,
+    *,
+    tenant_id: UUID,
+    change_id: UUID,
+    req_id: str,
+    target_key: str,
+    evidence_file: str | None,
+    line_start: int | None,
+    line_end: int | None,
+    actor_id: str,
+    actor_type: str,
+) -> dict[str, Any]:
+    """Human confirmation of a code-to-requirement implementation link (audited, idempotent)."""
+    from services.api.decisions import reevaluate_decisions_for_change
+
+    _get_change_row(conn, change_id)
+    req_upper = req_id.strip().upper()
+    tk = target_key.strip()
+    if not req_upper or not tk:
+        raise ApiError(ErrorCode.VALIDATION_ERROR, "req_id and target_key are required")
+
+    now = datetime.now(UTC)
+    row = dict(
+        conn.execute(
+            text(
+                """
+                INSERT INTO requirement_trace_link (
+                    tenant_id, change_id, req_id, target_type, target_key,
+                    status, evidence_file, line_start, line_end,
+                    confirmed_by, confirmed_at
+                ) VALUES (
+                    :t, :cid, :rid, 'code', :tk,
+                    'confirmed', :ef, :ls, :le, :by, :now
+                )
+                ON CONFLICT (tenant_id, change_id, req_id, target_type, target_key)
+                DO UPDATE SET
+                    status = 'confirmed',
+                    evidence_file = COALESCE(
+                        EXCLUDED.evidence_file, requirement_trace_link.evidence_file
+                    ),
+                    line_start = COALESCE(EXCLUDED.line_start, requirement_trace_link.line_start),
+                    line_end = COALESCE(EXCLUDED.line_end, requirement_trace_link.line_end),
+                    confirmed_by = EXCLUDED.confirmed_by,
+                    confirmed_at = EXCLUDED.confirmed_at,
+                    updated_at = now()
+                RETURNING id, change_id, req_id, target_type, target_key, status,
+                          evidence_file, line_start, line_end, confirmed_by, confirmed_at
+                """
+            ),
+            {
+                "t": tenant_id,
+                "cid": change_id,
+                "rid": req_upper,
+                "tk": tk,
+                "ef": evidence_file,
+                "ls": line_start,
+                "le": line_end,
+                "by": actor_id,
+                "now": now,
+            },
+        )
+        .mappings()
+        .one()
+    )
+
+    snap = _get_latest_snapshot(conn, change_id)
+    if snap is not None:
+        ev_id = UUID(str(snap["source_evidence_id"])) if snap.get("source_evidence_id") else None
+        sync_requirement_findings(
+            conn,
+            tenant_id=tenant_id,
+            change_id=change_id,
+            snapshot_id=UUID(str(snap["id"])),
+            evidence_id=ev_id,
+        )
+    reevaluate_decisions_for_change(
+        conn,
+        tenant_id=tenant_id,
+        change_id=change_id,
+        trigger_source="manual",
+    )
+
+    _audit.record(
+        conn,
+        tenant_id=tenant_id,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        action="trace_link.confirmed",
+        target_type="requirement_trace_link",
+        target_id=str(row["id"]),
+        outcome="success",
+        trace_id=get_trace_id(),
+        request_id=get_request_id(),
+        payload={"change_id": str(change_id), "req_id": req_upper, "target_key": tk},
+    )
+
+    matrix = compute_change_traceability(conn, tenant_id=tenant_id, change_id=change_id)
+    return {
+        "link": {
+            "id": str(row["id"]),
+            "change_id": str(row["change_id"]),
+            "req_id": row["req_id"],
+            "target_type": row["target_type"],
+            "target_key": row["target_key"],
+            "status": row["status"],
+            "evidence_file": row.get("evidence_file"),
+            "line_start": row.get("line_start"),
+            "line_end": row.get("line_end"),
+            "confirmed_by": row.get("confirmed_by"),
+            "confirmed_at": row["confirmed_at"].isoformat() if row.get("confirmed_at") else None,
+        },
+        "traceability": matrix,
+    }

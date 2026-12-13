@@ -1,5 +1,27 @@
 # odin
 
+<!-- INVENTORY:START -->
+**ContextGuard (`odin`)** is a deterministic engineering-intelligence and agent-governance Forge app for software teams using Jira and Confluence. It gives engineering leads tenant-isolated evidence, exclusive agent write leases with fencing tokens, continuous decision drift detection, static blast-radius analysis, and requirements traceability.
+
+- **Install link**: `<INSTALL_LINK_PLACEHOLDER>` *(populated upon production deploy)*
+- **Full inventory**: see [docs/product/capability-inventory.md](docs/product/capability-inventory.md)
+
+| Capability Status | Count |
+| :--- | ---: |
+| Working (tested & verified) | 29 |
+| Partial (scoped / pending prod config) | 2 |
+| Roadmap (not yet built) | 8 |
+
+**Honest Limits**
+- Static dependency analysis covers Python and TypeScript/JavaScript only (no runtime tracing).
+- Ambiguity detection uses deterministic English-only lexicon and heuristic rules (no LLM).
+- All intelligence engines are deterministic and non-LLM.
+- Backend runs externally via Forge Remote (not Runs on Atlassian).
+- Graph freshness equals the timestamp of the last local/CI odin-index snapshot upload.
+- Ingest-token uploads represent the uploader's claims and are scoped to one registered repository.
+<!-- INVENTORY:END -->
+
+
 Monorepo for **ContextGuard**, an engineering-intelligence app for Jira, Confluence and Bitbucket
 (Atlassian Codegeist 2026, Apps for Software Teams). The Forge app in `apps/forge` is a thin UI
 that forwards authenticated calls via Forge Remote to the FastAPI backend in `services/api`.

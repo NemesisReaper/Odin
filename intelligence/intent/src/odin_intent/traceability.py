@@ -35,16 +35,21 @@ def compute_traceability_matrix(
     changed_nodes: list[dict[str, Any]],
     graph_edges: list[dict[str, Any]] | None = None,
     explicit_code_links: list[dict[str, Any]] | None = None,
+    has_test_result_evidence: bool = False,
     snapshot_id: str | None = None,
     snapshot_version: int | None = None,
 ) -> TraceabilityMatrixModel:
     """Compute per-criterion traceability state and orphan code changes.
 
-    State rules (deterministic):
+    State rules (deterministic, non-overclaiming):
     - `ambiguous`: criterion has >= 1 open (unclarified/undismissed) clarification question.
-    - `traced`: no open clarifications AND `covers` test marker present AND implementation present.
-    - `partial`: no open clarifications AND `covers` test marker present AND no mapped impl.
-    - `gap`: no open clarifications AND no `covers` test marker (even if code changed).
+    - `traced`: NO open clarifications AND human-confirmed implementation (`confirmed`)
+      AND `covers` marker present AND `test_result` evidence tied to the Change.
+    - `traced_inferred` (`display_state = "traced (inferred, declared coverage)"`):
+      NO open clarifications AND `covers` marker present AND implementation present
+      (`inferred` or missing `test_result` evidence). Never displayed as plain `traced`.
+    - `partial`: NO open clarifications AND `covers` marker present AND no mapped impl.
+    - `gap`: NO open clarifications AND no `covers` test marker (even if code changed).
     """
     # Index covers edges by requirement ID.
     covers_by_req: dict[str, list[dict[str, Any]]] = {}
@@ -96,7 +101,13 @@ def compute_traceability_matrix(
 
     mapped_code_keys: set[str] = set()
     rows: list[TraceabilityRowModel] = []
-    counts: dict[str, int] = {"traced": 0, "partial": 0, "gap": 0, "ambiguous": 0}
+    counts: dict[str, int] = {
+        "traced": 0,
+        "traced_inferred": 0,
+        "partial": 0,
+        "gap": 0,
+        "ambiguous": 0,
+    }
 
     for item in criteria:
         req_id = item.req_id.upper()
@@ -161,12 +172,23 @@ def compute_traceability_matrix(
         open_clar = 1 if req_id in open_clarification_req_ids else 0
         if open_clar > 0:
             state: TraceState = "ambiguous"
-        elif test_state == "covers_present" and impl_state in ("inferred", "confirmed"):
+            display_state = "ambiguous"
+        elif (
+            test_state == "covers_present"
+            and impl_state == "confirmed"
+            and has_test_result_evidence
+        ):
             state = "traced"
+            display_state = "traced"
+        elif test_state == "covers_present" and impl_state in ("inferred", "confirmed"):
+            state = "traced_inferred"
+            display_state = "traced (inferred, declared coverage)"
         elif test_state == "covers_present":
             state = "partial"
+            display_state = "partial"
         else:
             state = "gap"
+            display_state = "gap"
 
         counts[state] += 1
         rows.append(
@@ -178,7 +200,9 @@ def compute_traceability_matrix(
                 tests=test_state,
                 test_links=test_links,
                 open_clarifications=open_clar,
+                has_test_result_evidence=has_test_result_evidence,
                 state=state,
+                display_state=display_state,
             )
         )
 

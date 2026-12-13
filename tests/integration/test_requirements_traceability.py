@@ -197,8 +197,9 @@ def test_requirements_lifecycle_reconfirmation_decision_flip_and_findings(
     assert body1["clarifications"][0]["passage"].lower() == "fast"
 
     rows_by_id = {r["req_id"]: r for r in body1["traceability"]["rows"]}
-    assert rows_by_id["KAN-1#AC1"]["state"] == "traced"
-    assert rows_by_id["KAN-1#AC4"]["state"] == "traced"
+    assert rows_by_id["KAN-1#AC1"]["state"] == "traced_inferred"
+    assert rows_by_id["KAN-1#AC1"]["display_state"] == "traced (inferred, declared coverage)"
+    assert rows_by_id["KAN-1#AC4"]["state"] == "traced_inferred"
     assert rows_by_id["KAN-1#AC2"]["state"] == "gap"
     assert rows_by_id["KAN-1#AC3"]["state"] == "ambiguous"
 

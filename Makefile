@@ -32,7 +32,14 @@ smoke-prod:    ## Smoke-test deployed endpoint: make smoke-prod PUBLIC_URL=https
 	PYTHONPATH=. uv run python scripts/smoke_prod.py "$(PUBLIC_URL)"
 
 prod-check:    ## Run automated production readiness checks
+	uv run python scripts/check_manifest.py
 	PYTHONPATH=. uv run python scripts/prod_check.py $(PROD_CHECK_ARGS)
+
+check-inventory: ## Verify capability-inventory.json against real tests, docs, and targets
+	uv run python scripts/check_inventory.py
+
+check-manifest: ## Verify apps/forge/manifest.yml scopes and remotes
+	uv run python scripts/check_manifest.py
 
 build-prod-multiarch: ## Build multi-arch (amd64+arm64) production images via docker buildx
 	docker buildx build --platform linux/amd64,linux/arm64 -f infra/docker/api.Dockerfile -t odin-api:prod .
@@ -68,6 +75,12 @@ demo-trace:    ## Run the KAN-1 requirements, ambiguity & traceability demo
 
 demo-trace-reset: ## Remove only the seeded requirements/traceability demo data
 	PYTHONPATH=. uv run python scripts/demo_trace.py --reset
+
+demo-all:      ## Run collision, drift, graph, and trace demos in sequence
+	PYTHONPATH=. uv run python scripts/demo_all.py
+
+demo-all-reset: ## Reset all seeded demo records
+	PYTHONPATH=. uv run python scripts/demo_all.py --reset
 
 tunnel-url:    ## Print the current Cloudflare quick-tunnel URL (profile dev)
 	@docker compose logs tunnel 2>&1 | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -1

@@ -203,7 +203,8 @@ def test_traceability_matrix_states_and_orphans() -> None:
         ],
     )
     by_id = {r.req_id: r for r in matrix.rows}
-    assert by_id["KAN-1#AC1"].state == "traced"
+    assert by_id["KAN-1#AC1"].state == "traced_inferred"
+    assert by_id["KAN-1#AC1"].display_state == "traced (inferred, declared coverage)"
     assert by_id["KAN-1#AC1"].implementation == "inferred"
     assert by_id["KAN-1#AC2"].state == "gap"
     assert by_id["KAN-1#AC3"].state == "ambiguous"

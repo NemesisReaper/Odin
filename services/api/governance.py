@@ -764,16 +764,23 @@ def validate_resource_write(
                 "Lease belongs to another execution",
             )
         elif lease_row["status"] != "active" or lease_row["expires_at"] <= now:
+            latest_tok = conn.execute(
+                text(
+                    "SELECT current_token FROM fencing_counter WHERE tenant_id = :t AND repo = :r"
+                ),
+                {"t": ctx.tenant_id, "r": lease_row["repo"]},
+            ).scalar_one_or_none()
+            tok_num = int(latest_tok) if latest_tok is not None else int(lease_row["fencing_token"])
             err_code, rule_id, msg = (
                 ErrorCode.STALE_FENCING_TOKEN,
                 "lease.expired_or_inactive",
-                "lease expired or superseded by a higher fencing token",
+                f"lease expired or superseded by fencing token {tok_num}",
             )
         elif int(lease_row["fencing_token"]) != fencing_token:
             err_code, rule_id, msg = (
                 ErrorCode.STALE_FENCING_TOKEN,
                 "lease.stale_fencing_token",
-                "Stale fencing token",
+                f"lease expired or superseded by fencing token {int(lease_row['fencing_token'])}",
             )
         else:
             # Check if a newer active lease exists on an overlapping path with higher fencing_token.

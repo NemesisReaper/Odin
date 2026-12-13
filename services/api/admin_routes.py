@@ -28,7 +28,7 @@ from services.api.idempotency import (
 from services.api.log import get_request_id, get_trace_id
 from services.api.security import metrics
 
-EXPECTED_SCHEMA_REVISION = "0009_requirements_traceability"
+EXPECTED_SCHEMA_REVISION = "0010_sample_cleanup"
 SAMPLE_TAG = "[SAMPLE]"
 ALLOWED_ADMIN_MODULE_TYPES = frozenset({"jira:adminPage"})
 _audit = AuditWriter()
@@ -611,14 +611,20 @@ def load_sample_data(
     request: Request,
     ctx: ForgeAuth,
     engine: Annotated[Engine, Depends(get_db_engine)],
+    change_id: UUID | None = None,
 ) -> dict[str, Any]:
-    """Idempotently load clearly labelled `[SAMPLE]` onboarding records for this tenant."""
+    """Idempotently load clearly labelled `[SAMPLE]` onboarding records for this tenant/Change."""
+    from services.api.sample_data import load_full_sample_scenario
+
     principal = _require_human_principal(ctx)
     idem_key = require_idempotency_key(
         request, ctx=ctx, engine=engine, action="onboarding.sample_data_load"
     )
-    fp = compute_request_fingerprint(request.method, request.url.path, {"action": "load_sample"})
-    now = datetime.now(UTC)
+    fp = compute_request_fingerprint(
+        request.method,
+        request.url.path,
+        {"action": "load_sample", "change_id": str(change_id) if change_id else None},
+    )
 
     with tenant_transaction(engine, ctx.tenant_id) as conn:
         replay = lookup_idempotency(
@@ -633,79 +639,18 @@ def load_sample_data(
         if replay is not None:
             return replay[1]
 
-        chg_id = conn.execute(
-            text(
-                "INSERT INTO change (tenant_id, source_type, source_external_id, source_verified, "
-                "title, status, created_by, sync_status) "
-                "VALUES (:t, 'jira_issue', 'SAMPLE-1', false, :title, 'open', :by, 'unknown') "
-                "ON CONFLICT (tenant_id, source_type, source_external_id) "
-                "DO UPDATE SET updated_at = now() RETURNING id"
-            ),
-            {
-                "t": ctx.tenant_id,
-                "title": f"Sample Token Refresh Change {SAMPLE_TAG}",
-                "by": principal,
-            },
-        ).scalar_one()
-
-        ev_exists = conn.execute(
-            text(
-                "SELECT id FROM evidence WHERE source_type = 'sample_doc' "
-                "AND source_external_id = 'SAMPLE-DOC-1' LIMIT 1"
+        try:
+            body = load_full_sample_scenario(
+                conn,
+                tenant_id=ctx.tenant_id,
+                principal=principal,
+                actor_type=ctx.actor_type,
+                actor_id=ctx.actor_id,
+                change_id=change_id,
             )
-        ).scalar_one_or_none()
-        if ev_exists is None:
-            ev_id = conn.execute(
-                text(
-                    "INSERT INTO evidence (tenant_id, source_type, source_external_id, "
-                    "source_version, content_hash, excerpt, observed_at, valid_from, "
-                    "evidence_type, confidence, provenance, access_scope, sync_status) "
-                    "VALUES (:t, 'sample_doc', 'SAMPLE-DOC-1', '1', 'sha256:sample-doc-1', "
-                    ":ex, :now, :now, 'direct_observation', 1.0, '{\"sample\": true}'::jsonb, "
-                    "'tenant', 'fresh') RETURNING id"
-                ),
-                {
-                    "t": ctx.tenant_id,
-                    "ex": f"Sample architecture specification excerpt {SAMPLE_TAG}",
-                    "now": now,
-                },
-            ).scalar_one()
-            conn.execute(
-                text(
-                    "INSERT INTO change_evidence (tenant_id, change_id, evidence_id) "
-                    "VALUES (:t, :c, :e) ON CONFLICT DO NOTHING"
-                ),
-                {"t": ctx.tenant_id, "c": chg_id, "e": ev_id},
-            )
+        except ValueError as exc:
+            raise ApiError(ErrorCode.NOT_FOUND, str(exc)) from exc
 
-        agent_exists = conn.execute(
-            text("SELECT id FROM agent WHERE name = :n LIMIT 1"),
-            {"n": f"sample-agent {SAMPLE_TAG}"},
-        ).scalar_one_or_none()
-        if agent_exists is None:
-            conn.execute(
-                text(
-                    "INSERT INTO agent (tenant_id, name, owner, provider, model, environment, "
-                    "status, trust_state) VALUES "
-                    "(:t, :n, :by, 'sample', 'sample-v1', 'development', 'active', 'unrated')"
-                ),
-                {"t": ctx.tenant_id, "n": f"sample-agent {SAMPLE_TAG}", "by": principal},
-            )
-
-        _audit.record(
-            conn,
-            tenant_id=ctx.tenant_id,
-            actor_type=ctx.actor_type,
-            actor_id=ctx.actor_id,
-            action="onboarding.sample_data_loaded",
-            target_type="change",
-            target_id=str(chg_id),
-            outcome="success",
-            trace_id=get_trace_id(),
-            request_id=get_request_id(),
-            payload={"sample_tag": SAMPLE_TAG},
-        )
-        body = {"loaded": True, "sample_change_id": str(chg_id), "label": SAMPLE_TAG}
         store_idempotency(
             conn,
             tenant_id=ctx.tenant_id,
@@ -722,13 +667,20 @@ def remove_sample_data(
     request: Request,
     ctx: ForgeAuth,
     engine: Annotated[Engine, Depends(get_db_engine)],
+    change_id: UUID | None = None,
 ) -> dict[str, Any]:
-    """Idempotently remove ONLY `[SAMPLE]` onboarding records for this tenant."""
+    """Idempotently remove ONLY `[SAMPLE]` onboarding records for this tenant/Change."""
+    from services.api.sample_data import remove_full_sample_scenario
+
     _require_human_principal(ctx)
     idem_key = require_idempotency_key(
         request, ctx=ctx, engine=engine, action="onboarding.sample_data_remove"
     )
-    fp = compute_request_fingerprint(request.method, request.url.path, {"action": "remove_sample"})
+    fp = compute_request_fingerprint(
+        request.method,
+        request.url.path,
+        {"action": "remove_sample", "change_id": str(change_id) if change_id else None},
+    )
 
     with tenant_transaction(engine, ctx.tenant_id) as conn:
         replay = lookup_idempotency(
@@ -743,52 +695,13 @@ def remove_sample_data(
         if replay is not None:
             return replay[1]
 
-        # Note: odin_app has no DELETE on agent/change; mark sample rows archived/revoked
-        # so removal is clean, idempotent, and least-privilege without needing owner DELETE.
-        chg_res = conn.execute(
-            text(
-                "UPDATE change SET status = 'archived', title = 'Archived', updated_at = now() "
-                "WHERE source_external_id = 'SAMPLE-1' AND title LIKE :pat"
-            ),
-            {"pat": f"%{SAMPLE_TAG}%"},
-        )
-        ev_res = conn.execute(
-            text(
-                "UPDATE evidence "
-                "SET valid_until = COALESCE(valid_until, now()), updated_at = now() "
-                "WHERE source_type = 'sample_doc' AND valid_until IS NULL"
-            )
-        )
-        ag_res = conn.execute(
-            text(
-                "UPDATE agent SET status = 'revoked', updated_at = now() "
-                "WHERE name = :n AND status <> 'revoked'"
-            ),
-            {"n": f"sample-agent {SAMPLE_TAG}"},
-        )
-        _audit.record(
+        body = remove_full_sample_scenario(
             conn,
             tenant_id=ctx.tenant_id,
             actor_type=ctx.actor_type,
             actor_id=ctx.actor_id,
-            action="onboarding.sample_data_removed",
-            target_type="tenant",
-            target_id=str(ctx.tenant_id),
-            outcome="success",
-            trace_id=get_trace_id(),
-            request_id=get_request_id(),
-            payload={
-                "changes_removed": chg_res.rowcount,
-                "evidence_expired": ev_res.rowcount,
-                "agents_revoked": ag_res.rowcount,
-            },
+            change_id=change_id,
         )
-        body = {
-            "removed": True,
-            "changes_removed": chg_res.rowcount,
-            "evidence_expired": ev_res.rowcount,
-            "agents_revoked": ag_res.rowcount,
-        }
         store_idempotency(
             conn,
             tenant_id=ctx.tenant_id,

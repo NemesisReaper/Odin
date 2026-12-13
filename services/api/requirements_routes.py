@@ -23,6 +23,7 @@ from services.api.idempotency import (
 )
 from services.api.requirements_service import (
     compute_change_traceability,
+    confirm_implementation_link,
     confirm_intent_snapshot,
     get_change_requirements,
     refresh_requirements_for_change,
@@ -37,6 +38,16 @@ class ResolveClarificationBody(BaseModel):
 
     status: Literal["clarified", "dismissed"]
     note: str = Field(min_length=1, max_length=1000)
+
+
+class ConfirmImplLinkBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    req_id: str = Field(min_length=3, max_length=64)
+    target_key: str = Field(min_length=1, max_length=300)
+    evidence_file: str | None = Field(default=None, max_length=256)
+    line_start: int | None = Field(default=None, ge=1)
+    line_end: int | None = Field(default=None, ge=1)
 
 
 def _require_idempotency_key(key: str | None) -> str:
@@ -197,3 +208,52 @@ def get_traceability_route(
                 "counts": {"traced": 0, "partial": 0, "gap": 0, "ambiguous": 0},
             }
         return matrix
+
+
+@router.post("/v1/changes/{change_id}/traceability/confirm-impl")
+def confirm_impl_link_route(
+    change_id: UUID,
+    body: ConfirmImplLinkBody,
+    ctx: ForgeAuth,
+    engine: Annotated[Engine, Depends(get_db_engine)],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> JSONResponse:
+    key = _require_idempotency_key(idempotency_key)
+    fp = compute_request_fingerprint(
+        "POST",
+        f"/v1/changes/{change_id}/traceability/confirm-impl",
+        body.model_dump(),
+    )
+    with tenant_transaction(engine, ctx.tenant_id) as conn:
+        replay = lookup_idempotency(
+            conn,
+            tenant_id=ctx.tenant_id,
+            key=key,
+            fingerprint=fp,
+            ctx=ctx,
+            engine=engine,
+            action="trace_link.confirm",
+        )
+        if replay is not None:
+            return JSONResponse(status_code=replay[0], content=replay[1])
+        result = confirm_implementation_link(
+            conn,
+            tenant_id=ctx.tenant_id,
+            change_id=change_id,
+            req_id=body.req_id,
+            target_key=body.target_key,
+            evidence_file=body.evidence_file,
+            line_start=body.line_start,
+            line_end=body.line_end,
+            actor_id=ctx.actor_id,
+            actor_type=ctx.actor_type,
+        )
+        store_idempotency(
+            conn,
+            tenant_id=ctx.tenant_id,
+            key=key,
+            fingerprint=fp,
+            response_status=200,
+            response_body=result,
+        )
+        return JSONResponse(status_code=200, content=result)

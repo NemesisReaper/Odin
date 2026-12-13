@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-TraceState = Literal["traced", "partial", "gap", "ambiguous"]
+TraceState = Literal["traced", "traced_inferred", "partial", "gap", "ambiguous"]
 ImplState = Literal["none", "inferred", "confirmed"]
 TestState = Literal["none", "covers_present"]
 SnapshotStatus = Literal["draft", "confirmed", "needs_reconfirmation"]
@@ -69,7 +69,9 @@ class TraceabilityRowModel(BaseModel):
     tests: TestState
     test_links: list[dict[str, Any]] = Field(default_factory=list)
     open_clarifications: int = 0
+    has_test_result_evidence: bool = False
     state: TraceState
+    display_state: str = ""
 
 
 class OrphanChangeModel(BaseModel):

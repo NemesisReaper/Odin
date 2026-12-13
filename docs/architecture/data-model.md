@@ -1,6 +1,6 @@
 # ContextGuard (`odin`) Foundation Data Model
 
-*Migrations: `0002_foundation` through `0009_requirements_traceability` (PostgreSQL 16 + `pgvector`).*
+*Migrations: `0002_foundation` through `0010_sample_cleanup` (PostgreSQL 16 + `pgvector`).*
 
 ## 1. Tenancy & Core Entities
 
