@@ -5,6 +5,7 @@ Every tenant-scoped transaction runs `SELECT set_config('odin.tenant_id', :tenan
 before any query so Postgres enforces row-level security automatically.
 """
 
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import lru_cache
@@ -12,7 +13,7 @@ from uuid import UUID
 
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.engine import Connection
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, OperationalError
 
 from services.api.config import get_settings
 
@@ -27,11 +28,24 @@ class InstallationTenantMismatchError(Exception):
 
 @lru_cache
 def get_engine() -> Engine:
+    cfg = get_settings()
     return create_engine(
-        get_settings().database_url,
+        cfg.database_url,
+        pool_size=cfg.db_pool_size,
+        max_overflow=cfg.db_max_overflow,
         pool_pre_ping=True,
-        connect_args={"connect_timeout": 3},
+        pool_recycle=240,
+        connect_args={"connect_timeout": cfg.db_connect_timeout_seconds},
     )
+
+
+def connect_with_fast_retry(engine: Engine) -> Connection:
+    """Open a DB connection with one fast retry (< 4s total) for Neon scale-to-zero wakeups."""
+    try:
+        return engine.connect()
+    except OperationalError:
+        time.sleep(0.25)
+        return engine.connect()
 
 
 def check_db() -> tuple[bool, bool]:

@@ -1,0 +1,96 @@
+name: Nightly Encrypted Neon Backup (RLS-Safe)
+
+# TODO(verify): Confirm GitHub Actions free-tier minutes quota for private repositories
+# and note that GitHub disables scheduled workflows after 60 days of repository inactivity.
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup-and-verify:
+    runs-on: ubuntu-latest
+    services:
+      scratch_pg:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: odin_scratch
+          POSTGRES_PASSWORD: scratch_password
+          POSTGRES_DB: odin_restore_scratch
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U odin_scratch -d odin_restore_scratch"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install PostgreSQL 16 client tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-16 openssl
+
+      - name: Dump Neon database (BYPASSRLS backup role, NEVER odin_app) and encrypt
+        env:
+          # Secret: Neon DIRECT TLS URL using a BYPASSRLS-capable backup/owner role
+          # (e.g. dedicated Neon Console role `odin_backup` or `neondb_owner`).
+          # NEVER place `odin_app` runtime credentials in this workflow.
+          NEON_BACKUP_DIRECT_URL: ${{ secrets.NEON_BACKUP_DIRECT_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          test -n "$NEON_BACKUP_DIRECT_URL"
+          test -n "$BACKUP_PASSPHRASE"
+
+          # Verify the backup role has BYPASSRLS so FORCED RLS tables cannot dump 0 rows silently.
+          HAS_BYPASS="$(psql "$NEON_BACKUP_DIRECT_URL" -Atc "SELECT rolbypassrls OR rolsuper FROM pg_roles WHERE rolname = current_user;")"
+          if [[ "$HAS_BYPASS" != "t" ]]; then
+            echo "ERROR: Backup role does not have BYPASSRLS; FORCED RLS tables would dump empty!" >&2
+            exit 1
+          fi
+
+          STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+          mkdir -p backups
+          pg_dump "$NEON_BACKUP_DIRECT_URL" -Fc -Z 6 --no-owner --no-acl -f backups/raw.dump
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+            -pass env:BACKUP_PASSPHRASE \
+            -in backups/raw.dump \
+            -out "backups/odin-neon-${STAMP}.dump.enc"
+          sha256sum "backups/odin-neon-${STAMP}.dump.enc" > "backups/odin-neon-${STAMP}.dump.enc.sha256"
+
+      - name: Verify restore into scratch Postgres and compare per-table row counts
+        env:
+          NEON_BACKUP_DIRECT_URL: ${{ secrets.NEON_BACKUP_DIRECT_URL }}
+          SCRATCH_URL: postgresql://odin_scratch:scratch_password@127.0.0.1:5432/odin_restore_scratch
+        run: |
+          set -euo pipefail
+          psql "$SCRATCH_URL" -c "CREATE EXTENSION IF NOT EXISTS vector;"
+          pg_restore -d "$SCRATCH_URL" --no-owner --no-acl --exit-on-error backups/raw.dump
+          rm -f backups/raw.dump
+
+          # Compare per-table row counts for every tenant table (fails if any non-empty table dumped 0 rows).
+          TABLES="$(psql "$NEON_BACKUP_DIRECT_URL" -Atc "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r' AND (c.relname='tenant' OR EXISTS (SELECT 1 FROM information_schema.columns col WHERE col.table_schema='public' AND col.table_name=c.relname AND col.column_name='tenant_id')) ORDER BY 1;")"
+          for tbl in $TABLES; do
+            SC="$(psql "$NEON_BACKUP_DIRECT_URL" -Atc "SELECT COUNT(*) FROM \"$tbl\";")"
+            DC="$(psql "$SCRATCH_URL" -Atc "SELECT COUNT(*) FROM \"$tbl\";")"
+            echo "  $tbl: source=$SC restored=$DC"
+            if [[ "$SC" -gt 0 && "$DC" -eq 0 ]]; then
+              echo "ERROR: $tbl has $SC rows in source but 0 in restored dump!" >&2
+              exit 1
+            fi
+          done
+
+      - name: Upload encrypted backup artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: odin-neon-backup
+          path: backups/odin-neon-*.dump.enc*
+          retention-days: 14

@@ -7,8 +7,8 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi import BackgroundTasks, Depends, FastAPI, Query, Request
+from fastapi.responses import JSONResponse, Response
 from odin_evidence.audit import AuditWriter, verify_chain
 from odin_evidence.models import (
     AuditEventRecord,
@@ -25,12 +25,13 @@ from odin_evidence.models import (
 )
 from sqlalchemy import Engine, text
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import OperationalError
 
 from services.api.admin_routes import router as admin_router
 from services.api.atlassian import AtlassianClient, HttpAtlassianClient, api_base_urls_from_ctx
 from services.api.auth import ForgeAuth, get_db_engine
 from services.api.config import Settings, get_settings, validate_production_settings
-from services.api.db import check_db, tenant_transaction
+from services.api.db import tenant_transaction
 from services.api.decision_routes import router as decision_router
 from services.api.errors import ApiError, ErrorCode, install_error_handlers
 from services.api.governance_routes import router as governance_router
@@ -40,6 +41,11 @@ from services.api.idempotency import (
     lookup_idempotency,
     require_idempotency_key,
     store_idempotency,
+)
+from services.api.inprocess_worker import (
+    InProcessWorker,
+    notify_inprocess_worker,
+    set_active_worker,
 )
 from services.api.log import (
     RequestContextMiddleware,
@@ -61,8 +67,24 @@ configure_logging(get_settings().log_level)
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    validate_production_settings(get_settings())
-    yield
+    settings = get_settings()
+    validate_production_settings(settings)
+    worker: InProcessWorker | None = None
+    if settings.process_role.strip().lower() == "all":
+        worker = InProcessWorker(
+            get_db_engine(),
+            sweep_interval_seconds=settings.sweep_interval_seconds,
+            freshness_stale_after_seconds=settings.freshness_stale_after_seconds,
+            execution_heartbeat_timeout_seconds=settings.execution_heartbeat_timeout_seconds,
+        )
+        set_active_worker(worker)
+        worker.start()
+    try:
+        yield
+    finally:
+        if worker is not None:
+            worker.stop()
+            set_active_worker(None)
 
 
 app = FastAPI(
@@ -100,8 +122,14 @@ def get_tenant_db(
     engine: Annotated[Engine, Depends(get_db_engine)],
 ) -> Iterator[Connection]:
     """Open a DB transaction with `odin.tenant_id` set transaction-locally."""
-    with tenant_transaction(engine, ctx.tenant_id) as conn:
-        yield conn
+    try:
+        with tenant_transaction(engine, ctx.tenant_id) as conn:
+            yield conn
+    except OperationalError as exc:
+        raise ApiError(
+            ErrorCode.SOURCE_UNAVAILABLE,
+            "Database temporarily unavailable; please retry",
+        ) from exc
 
 
 TenantDB = Annotated[Connection, Depends(get_tenant_db)]
@@ -158,16 +186,12 @@ def _record_failure_audit(
         )
 
 
-@app.get("/health")
-def health() -> JSONResponse:
-    """Unauthenticated liveness + dependency check (real DB queries)."""
-    db_ok, pgvector = check_db()
-    body = {
-        "status": "ok" if db_ok and pgvector else "degraded",
-        "db": "ok" if db_ok else "error",
-        "pgvector": pgvector,
-    }
-    return JSONResponse(status_code=200 if db_ok else 503, content=body)
+@app.api_route("/health", methods=["GET", "HEAD"])
+def health(request: Request) -> Response:
+    """Unauthenticated liveness endpoint: NEVER touches Postgres, zero audit/metrics writes."""
+    if request.method == "HEAD":
+        return Response(status_code=200)
+    return JSONResponse(status_code=200, content={"status": "ok"})
 
 
 @app.get("/v1/whoami")
@@ -659,10 +683,19 @@ def receive_forge_event(
     body: dict[str, Any],
     ctx: ForgeAuth,
     conn: TenantDB,
+    background_tasks: BackgroundTasks,
 ) -> JSONResponse:
     """Fast-ack Forge Remote event receiver (< 5s): verifies FIT, dedupes, enqueues only."""
-    result = ingest_forge_event(conn, ctx=ctx, body=body)
+    try:
+        result = ingest_forge_event(conn, ctx=ctx, body=body)
+    except OperationalError as exc:
+        raise ApiError(
+            ErrorCode.SOURCE_UNAVAILABLE,
+            "Database temporarily unavailable; Forge will redeliver",
+        ) from exc
     code = 202 if result.get("status") == "enqueued" else 200
+    if code == 202:
+        background_tasks.add_task(notify_inprocess_worker)
     return JSONResponse(status_code=code, content=result)
 
 

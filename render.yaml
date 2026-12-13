@@ -1,0 +1,39 @@
+# Render Blueprint for ContextGuard (odin) — Free-Tier Single-Process Mode
+# Docs: https://render.com/docs/blueprint-spec
+# NOTE: Contains environment variable NAMES only (never secrets).
+# Set `sync: false` secrets in the Render dashboard after connecting the repo.
+
+services:
+  - type: web
+    name: odin-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./infra/docker/api.Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: ODIN_ENV
+        value: production
+      - key: PROCESS_ROLE
+        value: all
+      - key: SWEEP_INTERVAL_SECONDS
+        value: "900"
+      - key: FORGE_JWKS_URL
+        value: https://forge.cdn.prod.atlassian-dev.net/.well-known/jwks.json
+      - key: ALLOW_SELF_SERVICE_DELETE_IN_PROD
+        value: "false"
+      - key: ENABLE_MCP_PUBLIC
+        value: "false"
+      - key: LOG_LEVEL
+        value: INFO
+      # Secrets / deployment-specific values (configure in Render Dashboard):
+      - key: DATABASE_URL
+        sync: false
+      - key: FORGE_APP_ID
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: METRICS_TOKEN
+        sync: false
+      - key: TRUSTED_PROXY_CIDRS
+        sync: false

@@ -41,11 +41,15 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     odin_env: str = "development"  # "development" | "production"
+    process_role: str = "api"  # "all" | "api" | "worker"
     public_base_url: str = ""
     metrics_token: str = ""
     enable_mcp_public: bool = False
 
     database_url: str = "postgresql+psycopg://odin_app:change-me-locally@localhost:5432/odin"
+    db_pool_size: int = 3
+    db_max_overflow: int = 2
+    db_connect_timeout_seconds: int = 3
 
     # Trusted app id. Taken from apps/forge/manifest.yml (`app.id`), NEVER from a token.
     forge_app_id: str = ""
@@ -78,6 +82,8 @@ class Settings(BaseSettings):
     worker_poll_interval_seconds: float = 1.0
     worker_reconcile_interval_seconds: float = 300.0
     worker_heartbeat_max_age_seconds: int = 120
+    # Single-process (PROCESS_ROLE=all) periodic sweep interval (900s default; 10s for demos).
+    sweep_interval_seconds: float = 900.0
 
     # Agent governance settings.
     agent_token_default_ttl_seconds: int = 1800
@@ -117,6 +123,15 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.odin_env.strip().lower() == "production"
+
+    @property
+    def effective_worker_heartbeat_max_age_seconds(self) -> int:
+        if self.process_role.strip().lower() == "all":
+            return max(
+                self.worker_heartbeat_max_age_seconds,
+                int(self.sweep_interval_seconds * 1.5) + 60,
+            )
+        return self.worker_heartbeat_max_age_seconds
 
 
 def validate_production_settings(settings: Settings) -> list[str]:

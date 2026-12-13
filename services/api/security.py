@@ -285,10 +285,11 @@ class SecurityHardeningMiddleware(BaseHTTPMiddleware):
             response.headers.setdefault(k, v)
 
         duration_ms = (time.perf_counter() - started) * 1000.0
-        metrics.record_request(
-            method=request.method,
-            path=path,
-            status=response.status_code,
-            duration_ms=duration_ms,
-        )
+        if path != "/health":
+            metrics.record_request(
+                method=request.method,
+                path=path,
+                status=response.status_code,
+                duration_ms=duration_ms,
+            )
         return response

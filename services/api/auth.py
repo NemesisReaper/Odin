@@ -30,6 +30,7 @@ import jwt
 from fastapi import Depends, Request
 from odin_evidence.audit import AuditWriter
 from sqlalchemy import Engine
+from sqlalchemy.exc import OperationalError
 
 from services.api.config import Settings, get_settings
 from services.api.db import (
@@ -369,6 +370,11 @@ async def verify_forge_invocation_token(
         raise ApiError(
             ErrorCode.PERMISSION_DENIED,
             "Installation is already linked to a different site tenant",
+        ) from exc
+    except OperationalError as exc:
+        raise ApiError(
+            ErrorCode.SOURCE_UNAVAILABLE,
+            "Database temporarily unavailable; please retry",
         ) from exc
 
     ctx = ForgeContext(

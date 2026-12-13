@@ -74,35 +74,76 @@ docker compose -f "${COMPOSE_FILE}" exec -T db \
   pg_restore -U "${POSTGRES_USER}" -d "${SCRATCH_DB}" --no-owner --no-acl --exit-on-error \
   < "${TMP_DUMP}"
 
-echo "[restore-test] Running row count & per-tenant audit chain verification..."
+echo "[restore-test] Running per-table RLS-safe row count comparison & audit chain verification..."
+SOURCE_DB_URL="${SOURCE_CHECK_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD:-change-me-locally}@localhost:5432/${POSTGRES_DB}}"
 RESTORE_DB_URL="${RESTORE_CHECK_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD:-change-me-locally}@localhost:5432/${SCRATCH_DB}}"
-PYTHONPATH=. uv run python - "${RESTORE_DB_URL}" <<'PY'
+PYTHONPATH=. uv run python - "${SOURCE_DB_URL}" "${RESTORE_DB_URL}" <<'PY'
 import sys
 from uuid import UUID
 from sqlalchemy import create_engine, text
 from odin_evidence.audit import verify_chain
 
-url = sys.argv[1]
-eng = create_engine(url, pool_pre_ping=True)
-with eng.connect() as conn:
-    rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-    tenants = conn.execute(text("SELECT id, cloud_id, status FROM tenant")).mappings().all()
-    changes = conn.execute(text("SELECT COUNT(*) FROM change")).scalar_one()
-    evidence = conn.execute(text("SELECT COUNT(*) FROM evidence")).scalar_one()
-    audits = conn.execute(text("SELECT COUNT(*) FROM audit_event")).scalar_one()
+src_url, dst_url = sys.argv[1], sys.argv[2]
+src_eng = create_engine(src_url, pool_pre_ping=True)
+dst_eng = create_engine(dst_url, pool_pre_ping=True)
+
+with src_eng.connect() as sconn, dst_eng.connect() as dconn:
+    rev = dconn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+    tables = sconn.execute(
+        text(
+            """
+            SELECT c.relname
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relkind = 'r'
+              AND (
+                  c.relname = 'tenant'
+                  OR EXISTS (
+                      SELECT 1 FROM information_schema.columns col
+                      WHERE col.table_schema = 'public'
+                        AND col.table_name = c.relname
+                        AND col.column_name = 'tenant_id'
+                  )
+              )
+            ORDER BY c.relname
+            """
+        )
+    ).scalars().all()
+
+    mismatches = []
+    non_empty_checked = 0
+    for tbl in tables:
+        sc = int(sconn.execute(text(f'SELECT COUNT(*) FROM "{tbl}"')).scalar_one())
+        dc = int(dconn.execute(text(f'SELECT COUNT(*) FROM "{tbl}"')).scalar_one())
+        if sc > 0:
+            non_empty_checked += 1
+        if sc > 0 and dc == 0:
+            mismatches.append(f"{tbl}: source={sc} restored=0 (possible FORCED RLS empty dump!)")
+        elif sc != dc:
+            mismatches.append(f"{tbl}: source={sc} restored={dc}")
+
+    tenants = dconn.execute(text("SELECT id, cloud_id, status FROM tenant")).mappings().all()
     print(
-        f"[restore-test] alembic_version={rev} tenants={len(tenants)} "
-        f"changes={changes} evidence={evidence} audit_events={audits}"
+        f"[restore-test] alembic_version={rev} tables_compared={len(tables)} "
+        f"non_empty_tables={non_empty_checked} tenants={len(tenants)}"
     )
+    if mismatches:
+        print("[restore-test] ERROR: Row count mismatch between source and restored DB:", file=sys.stderr)
+        for m in mismatches:
+            print(f"  - {m}", file=sys.stderr)
+        sys.exit(1)
+
     for t in tenants:
         tid = UUID(str(t["id"]))
-        res = verify_chain(conn, tid)
+        res = verify_chain(dconn, tid)
         print(
             f"[restore-test] tenant={tid} ({t['cloud_id']}, status={t['status']}): "
             f"verify_chain ok={res.ok} checked={res.checked_events} broken_seq={res.broken_seq}"
         )
         if not res.ok:
             sys.exit(1)
-eng.dispose()
-print("[restore-test] SUCCESS: backup decrypted, restored, and all tenant audit chains verified.")
+
+src_eng.dispose()
+dst_eng.dispose()
+print("[restore-test] SUCCESS: backup decrypted, restored, all table counts match, and audit chains verified.")
 PY

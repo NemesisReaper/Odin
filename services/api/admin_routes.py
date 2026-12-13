@@ -7,7 +7,7 @@ from typing import Annotated, Any
 from urllib.parse import urlparse
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request
 from fastapi.responses import JSONResponse
 from odin_evidence.audit import AuditWriter
 from pydantic import BaseModel, Field
@@ -220,7 +220,9 @@ def ready(
                 age = (datetime.now(UTC) - hb).total_seconds()
                 checks["worker_heartbeat"]["last_seen_at"] = hb.isoformat()
                 checks["worker_heartbeat"]["age_seconds"] = round(max(0.0, age), 1)
-                checks["worker_heartbeat"]["ok"] = age <= settings.worker_heartbeat_max_age_seconds
+                checks["worker_heartbeat"]["ok"] = (
+                    age <= settings.effective_worker_heartbeat_max_age_seconds
+                )
     except Exception as exc:  # noqa: BLE001 - readiness must never crash
         checks["db"]["error"] = type(exc).__name__
 
@@ -272,6 +274,7 @@ def pre_uninstall(
     ctx: ForgeAuth,
     engine: Annotated[Engine, Depends(get_db_engine)],
     settings: Annotated[Settings, Depends(get_settings)],
+    background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     """Fast-ack Forge preUninstall lifecycle handler (enqueues job, returns 202 immediately).
 
@@ -325,6 +328,10 @@ def pre_uninstall(
                 request_id=get_request_id(),
                 payload={"grace_period_days": settings.deletion_grace_period_days},
             )
+    if enqueued:
+        from services.api.inprocess_worker import notify_inprocess_worker
+
+        background_tasks.add_task(notify_inprocess_worker)
     return {
         "status": "enqueued" if enqueued else "already_enqueued",
         "tenant_id": str(ctx.tenant_id),
@@ -370,7 +377,7 @@ def admin_overview(
         hb_ok = (
             hb is not None
             and (datetime.now(UTC) - hb).total_seconds()
-            <= settings.worker_heartbeat_max_age_seconds
+            <= settings.effective_worker_heartbeat_max_age_seconds
         )
         health_rows = (
             conn.execute(

@@ -14,7 +14,13 @@ import httpx
 
 def run_smoke(public_url: str, *, insecure_tls: bool = False) -> int:
     base = public_url.rstrip("/")
-    with httpx.Client(verify=not insecure_tls, timeout=10.0) as client:
+    with httpx.Client(verify=not insecure_tls, timeout=60.0) as client:
+        r0 = client.head(f"{base}/health")
+        if r0.status_code != 200:
+            print(f"FAIL HEAD /health: {r0.status_code}", file=sys.stderr)
+            return 1
+        print("OK   HEAD /health -> 200")
+
         r1 = client.get(f"{base}/health")
         if r1.status_code != 200 or r1.json().get("status") != "ok":
             print(f"FAIL /health: {r1.status_code} {r1.text}", file=sys.stderr)

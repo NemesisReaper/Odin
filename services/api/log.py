@@ -111,14 +111,16 @@ class RequestContextMiddleware:
         try:
             await self.app(scope, receive, send_wrapper)
         finally:
-            fields = {
-                "method": scope.get("method"),
-                "path": scope.get("path"),
-                "status": status,
-                "duration_ms": round((time.perf_counter() - start) * 1000, 2),
-                **(_log_ctx.get() or {}),
-            }
-            logger.info("request", extra={"fields": fields})
+            path = scope.get("path")
+            if path != "/health":
+                fields = {
+                    "method": scope.get("method"),
+                    "path": path,
+                    "status": status,
+                    "duration_ms": round((time.perf_counter() - start) * 1000, 2),
+                    **(_log_ctx.get() or {}),
+                }
+                logger.info("request", extra={"fields": fields})
             _log_ctx.reset(c_token)
             _request_id.reset(r_token)
             _trace_id.reset(t_token)

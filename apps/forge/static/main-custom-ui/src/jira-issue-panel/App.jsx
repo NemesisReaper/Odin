@@ -9,6 +9,13 @@ function classifyThrownError(err) {
   return { code: 'source_unavailable', message, traceId: null };
 }
 
+function isWakingResponse(res) {
+  return res && (res.status === 502 || res.status === 503 || res.status === 504);
+}
+
+const MAX_WAKE_RETRIES = 24; // 24 * 5s = 2 minutes
+const WAKE_RETRY_INTERVAL_MS = 5000;
+
 function extractResponseError(res) {
   const apiErr = res.body && res.body.error ? res.body.error : null;
   return {
@@ -134,6 +141,7 @@ function App() {
   const [reqBusy, setReqBusy] = useState(false);
   const [reqError, setReqError] = useState(null);
   const [clarNotes, setClarNotes] = useState({});
+  const [wakeAttempt, setWakeAttempt] = useState(0);
 
   const fetchChangeDetails = useCallback(async (changeId) => {
     const [changeRes, evRes, auditRes, syncRes, coordRes, decRes, relRes, impactRes, reqRes] =
@@ -183,9 +191,10 @@ function App() {
       ]);
 
       if (whoamiRes.status < 200 || whoamiRes.status >= 300 || !whoamiRes.body) {
+        const waking = isWakingResponse(whoamiRes);
         setState((prev) => ({
           ...prev,
-          status: 'error',
+          status: waking ? 'waking' : 'error',
           error: extractResponseError(whoamiRes),
         }));
         return;
@@ -241,16 +250,41 @@ function App() {
         decisions: details.decisions,
         releases: details.releases,
         impact: details.impact,
+        requirements: details.requirements,
         error: null,
       });
+      setWakeAttempt(0);
     } catch (err) {
+      const classified = classifyThrownError(err);
+      const waking = classified.code === 'source_unavailable';
       setState((prev) => ({
         ...prev,
-        status: 'error',
-        error: classifyThrownError(err),
+        status: waking ? 'waking' : 'error',
+        error: classified,
       }));
     }
   }, [fetchChangeDetails]);
+
+  useEffect(() => {
+    if (state.status !== 'waking') return undefined;
+    if (wakeAttempt >= MAX_WAKE_RETRIES) {
+      setState((prev) => ({
+        ...prev,
+        status: 'error',
+        error: prev.error || {
+          code: 'source_unavailable',
+          message: 'Backend did not wake up within 2 minutes.',
+          traceId: null,
+        },
+      }));
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setWakeAttempt((n) => n + 1);
+      loadPanel();
+    }, WAKE_RETRY_INTERVAL_MS);
+    return () => clearTimeout(timer);
+  }, [state.status, wakeAttempt, loadPanel]);
 
   const handleRefreshSources = useCallback(async () => {
     if (!state.change?.id || refreshing) return;
@@ -552,6 +586,30 @@ function App() {
 
   if (state.status === 'loading') {
     return <div style={{ padding: 12 }}>Loading ContextGuard change &amp; tenant context...</div>;
+  }
+
+  if (state.status === 'waking') {
+    return (
+      <div style={{ padding: 12 }}>
+        <div style={{ fontWeight: 600, color: '#974F0C' }}>
+          Backend is waking up (free hosting)
+        </div>
+        <div style={{ marginTop: 4, fontSize: 12, color: '#44546F' }}>
+          Retrying automatically every 5 seconds (attempt {wakeAttempt + 1} of {MAX_WAKE_RETRIES},
+          up to 2 minutes)...
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setWakeAttempt(0);
+            loadPanel();
+          }}
+          style={{ marginTop: 8 }}
+        >
+          Retry now
+        </button>
+      </div>
+    );
   }
 
   if (state.status === 'error') {
