@@ -124,6 +124,27 @@ def create_demo_repo(target_dir: Path) -> tuple[str, str]:
         encoding="utf-8",
     )
 
+    (target_dir / "services" / "auth_service" / "revocation.py").write_text(
+        '"""Revocation check for refresh tokens (KAN-1#AC2 implementation, no test yet)."""\n\n'
+        "def is_token_revoked(token_id: str, revoked_ids: set[str]) -> bool:\n"
+        "    return token_id in revoked_ids\n",
+        encoding="utf-8",
+    )
+    (target_dir / "tests").mkdir(parents=True, exist_ok=True)
+    (target_dir / "tests" / "test_claims.py").write_text(
+        "import pytest\n"
+        "from services.auth_service.claims import build_claims\n\n"
+        '@pytest.mark.covers("KAN-1#AC1")\n'
+        "def test_refresh_token_expiry_claims() -> None:\n"
+        '    claims = build_claims("u1", "read")\n'
+        '    assert claims["sub"] == "u1"\n\n'
+        '@pytest.mark.covers("KAN-1#AC4")\n'
+        "def test_existing_access_tokens_continue_to_work() -> None:\n"
+        '    claims = build_claims("u1", "read")\n'
+        '    assert claims["scope"] == "read"\n',
+        encoding="utf-8",
+    )
+
     _git(target_dir, "add", ".")
     _git(
         target_dir,

@@ -62,7 +62,28 @@ _SKIP_DIRS = frozenset(
 )
 
 _JIRA_KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]{1,15}-[0-9]{1,8})\b")
+_REQUIREMENT_ID_RE = re.compile(r"^[A-Z][A-Z0-9]{1,15}-[0-9]{1,8}#AC[1-9][0-9]*$")
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+def _extract_strict_req_ids(args_node: Node | None, src: bytes) -> list[str]:
+    """Extract requirement IDs ONLY from direct string-literal AST arguments matching strict regex.
+
+    Never reads comments, identifiers, or non-matching strings.
+    """
+    if args_node is None:
+        return []
+    found: list[str] = []
+    for child in args_node.children:
+        if child.type != "string":
+            continue
+        raw = _node_text(child, src)
+        # Strip single/double quotes (never triple-quoted or prefixed strings).
+        if len(raw) >= 2 and raw[0] in ("'", '"') and raw[-1] == raw[0]:
+            candidate = raw[1:-1]
+            if _REQUIREMENT_ID_RE.match(candidate) and candidate not in found:
+                found.append(candidate)
+    return found
 
 
 @dataclass(frozen=True)
@@ -256,19 +277,26 @@ def _parse_python_file(
 
     for child in root.children:
         target = child
+        decorators: list[Node] = []
         if child.type == "decorated_definition":
             for sub in child.children:
-                if sub.type in ("function_definition", "class_definition"):
+                if sub.type == "decorator":
+                    decorators.append(sub)
+                elif sub.type in ("function_definition", "class_definition"):
                     target = sub
-                    break
+        sym_key: str | None = None
         if target.type == "function_definition":
             name_node = target.child_by_field_name("name")
             if name_node:
-                _add_symbol(_node_text(name_node, src), "function", child)
+                sym_name = _node_text(name_node, src)
+                _add_symbol(sym_name, "function", child)
+                sym_key = f"{rel_path}::{sym_name}"
         elif target.type == "class_definition":
             name_node = target.child_by_field_name("name")
             if name_node:
-                _add_symbol(_node_text(name_node, src), "class", child)
+                sym_name = _node_text(name_node, src)
+                _add_symbol(sym_name, "class", child)
+                sym_key = f"{rel_path}::{sym_name}"
         elif target.type == "expression_statement" and target.children:
             expr = target.children[0]
             if expr.type == "assignment":
@@ -277,6 +305,30 @@ def _parse_python_file(
                     name = _node_text(left, src)
                     if name.isupper() and len(name) >= 2:
                         _add_symbol(name, "constant", target)
+
+        if decorators and sym_key:
+            for dec in decorators:
+                for sub in dec.children:
+                    if sub.type == "call":
+                        fn_n = sub.child_by_field_name("function")
+                        args_n = sub.child_by_field_name("arguments")
+                        if fn_n is not None and _node_text(fn_n, src) in (
+                            "pytest.mark.covers",
+                            "mark.covers",
+                            "covers",
+                        ):
+                            for req_id in _extract_strict_req_ids(args_n, src):
+                                edges.append(
+                                    GraphEdgeModel(
+                                        src_key=sym_key,
+                                        dst_key=req_id,
+                                        relation="covers",
+                                        resolution="static",
+                                        file=rel_path,
+                                        line_start=dec.start_point[0] + 1,
+                                        line_end=dec.end_point[0] + 1,
+                                    )
+                                )
 
     # Walk tree for imports and dynamic imports.
     stack = [root]
@@ -503,7 +555,20 @@ def _parse_ts_js_file(
             args_n = n.child_by_field_name("arguments")
             if fn_n is not None and args_n is not None:
                 fn_text = _node_text(fn_n, src)
-                if fn_text in ("require", "import"):
+                if fn_text == "covers":
+                    for req_id in _extract_strict_req_ids(args_n, src):
+                        edges.append(
+                            GraphEdgeModel(
+                                src_key=rel_path,
+                                dst_key=req_id,
+                                relation="covers",
+                                resolution="static",
+                                file=rel_path,
+                                line_start=n.start_point[0] + 1,
+                                line_end=n.end_point[0] + 1,
+                            )
+                        )
+                elif fn_text in ("require", "import"):
                     arg_nodes = [c for c in args_n.children if c.type not in ("(", ")", ",")]
                     if arg_nodes and arg_nodes[0].type == "string":
                         spec = _node_text(arg_nodes[0], src).strip("'\"")

@@ -74,3 +74,18 @@ jobs:
             --upload "${{ vars.ODIN_API_URL }}"
 ```
 > Store `ODIN_INGEST_TOKEN` in CI secrets only; never pass it on the command line or log it. Revoke compromised tokens immediately via `POST /v1/ingest-tokens/{id}/revoke`.
+
+## 5. Requirement Coverage Markers (`covers` edges)
+`odin-index` extracts explicit test-to-requirement markers as **identifiers only** (never comments, never arbitrary strings) matching the strict regex `^[A-Z][A-Z0-9]{1,15}-[0-9]{1,8}#AC[1-9][0-9]*$`:
+
+- **Python (`pytest`)**:
+  ```python
+  @pytest.mark.covers("KAN-1#AC1")
+  def test_refresh_token_expiry(): ...
+  ```
+- **TypeScript / JavaScript**:
+  ```ts
+  covers("KAN-1#AC2");
+  ```
+
+Non-matching strings, variables, and comments are ignored. Matched markers emit static `covers` edges (`src_key` = test symbol/file, `dst_key` = requirement ID, `file`, `line_start`, `line_end`) that feed the traceability matrix.

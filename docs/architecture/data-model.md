@@ -1,6 +1,6 @@
 # ContextGuard (`odin`) Foundation Data Model
 
-*Migrations: `0002_foundation` through `0006_site_tenancy` (PostgreSQL 16 + `pgvector`).*
+*Migrations: `0002_foundation` through `0009_requirements_traceability` (PostgreSQL 16 + `pgvector`).*
 
 ## 1. Tenancy & Core Entities
 
@@ -71,6 +71,9 @@ erDiagram
 | `ingest_token` *(0008)* | Scoped repository ingest credentials (`token_hash` SHA-256 only, `scope = 'graph:write'`, `expires_at`, `revoked_at`). Forced RLS; no `DELETE` for `odin_app`. | `UNIQUE (token_hash)`, `IX (tenant_id, repository_id)` |
 | `graph_snapshot`, `graph_node`, `graph_edge`, `architecture_declaration` *(0008)* | Immutable structural dependency graph snapshots (identifiers, paths, line numbers, edge resolutions, declared architecture — zero source code). Forced RLS; insert-only triggers. | `UNIQUE (tenant_id, repository_id, commit_sha)`, `IX (tenant_id, snapshot_id, src_key/dst_key)` |
 | `change_impact` *(0008)* | Append-only blast radius, hidden dependencies, and rule-violation impact summaries linked to a `change`. Forced RLS; insert-only. | `IX (tenant_id, change_id, computed_at DESC)` |
+| `intent_snapshot` *(0009)* | Versioned requirements snapshots parsed from normalized Jira evidence (`version`, `goal`, `non_goals`, `constraints`, `requirements`, `criteria_diff`, `status`: `draft`/`confirmed`/`needs_reconfirmation`). Core content immutable via `trg_intent_snapshot_core_immutable`; forced RLS; no `DELETE` for `odin_app`. | `UNIQUE (tenant_id, change_id, version)`, `IX (tenant_id, change_id, version DESC)` |
+| `clarification_question` *(0009)* | Deterministic ambiguity findings with exact passage, `[span_start, span_end)`, rule ID, question, placeholder suggestion, and human resolution (`open`/`clarified`/`dismissed`). Forced RLS; no `DELETE` for `odin_app`. | `UNIQUE (tenant_id, snapshot_id, req_id, rule_id, span_start, span_end)`, `IX (tenant_id, change_id, status)` |
+| `requirement_trace_link` *(0009)* | Inferred or human-confirmed traceability links between a requirement ID (`<ISSUE>#AC<n>`) and a code/test symbol (`status`: `inferred`/`confirmed`). Forced RLS; no `DELETE` for `odin_app`. | `UNIQUE (tenant_id, change_id, req_id, target_type, target_key)`, `IX (tenant_id, change_id, req_id)` |
 
 ### `sync_status_enum` *(0003)*
 

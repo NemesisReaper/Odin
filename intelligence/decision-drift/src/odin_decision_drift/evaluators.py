@@ -489,6 +489,93 @@ def _eval_manual_attestation(
     )
 
 
+def _eval_requirements_traced(
+    params: dict[str, Any],
+    _baseline: dict[str, Any],
+    obs: ObservationBundle,
+    _now: datetime,
+) -> EvaluationOutput:
+    allowed_raw = params.get("allowed_states")
+    allowed = (
+        {str(s).lower() for s in allowed_raw}
+        if isinstance(allowed_raw, list) and allowed_raw
+        else {"traced"}
+    )
+    ignore_raw = params.get("ignore_list") or params.get("ignore_ids") or []
+    ignored = {str(x).upper() for x in ignore_raw} if isinstance(ignore_raw, list) else set()
+
+    if obs.unreachable_or_denied or not obs.available:
+        return EvaluationOutput(
+            result=ConditionResult.UNKNOWN,
+            observed=obs.observed,
+            evidence_ids=obs.evidence_ids,
+            source=obs.source or "requirements_traceability",
+            source_version=obs.source_version,
+            observed_at=obs.observed_at,
+            reason="No requirements snapshot or traceability observation available",
+        )
+
+    rows = obs.observed.get("rows")
+    if not isinstance(rows, list) or not rows:
+        return EvaluationOutput(
+            result=ConditionResult.UNKNOWN,
+            observed=obs.observed,
+            evidence_ids=obs.evidence_ids,
+            source=obs.source or "requirements_traceability",
+            source_version=obs.source_version,
+            observed_at=obs.observed_at,
+            reason="Requirements snapshot has no acceptance criteria to trace",
+        )
+
+    checked = [r for r in rows if str(r.get("req_id", "")).upper() not in ignored]
+    if not checked:
+        return EvaluationOutput(
+            result=ConditionResult.UNKNOWN,
+            observed=obs.observed,
+            evidence_ids=obs.evidence_ids,
+            source=obs.source or "requirements_traceability",
+            source_version=obs.source_version,
+            observed_at=obs.observed_at,
+            reason="All requirements are in ignore_list",
+        )
+
+    failing = [r for r in checked if str(r.get("state", "")).lower() not in allowed]
+    if failing:
+        summary_parts = [f"{r.get('req_id')} ({r.get('state')})" for r in failing]
+        return EvaluationOutput(
+            result=ConditionResult.VIOLATED,
+            observed={
+                "failing_requirements": [
+                    {"req_id": r.get("req_id"), "state": r.get("state")} for r in failing
+                ],
+                "allowed_states": sorted(allowed),
+                "total_checked": len(checked),
+            },
+            evidence_ids=obs.evidence_ids,
+            source=obs.source or "requirements_traceability",
+            source_version=obs.source_version,
+            observed_at=obs.observed_at,
+            reason=(
+                f"{len(failing)} requirement(s) not in allowed states "
+                f"{sorted(allowed)}: {', '.join(summary_parts)}"
+            ),
+        )
+
+    return EvaluationOutput(
+        result=ConditionResult.SATISFIED,
+        observed={
+            "failing_requirements": [],
+            "allowed_states": sorted(allowed),
+            "total_checked": len(checked),
+        },
+        evidence_ids=obs.evidence_ids,
+        source=obs.source or "requirements_traceability",
+        source_version=obs.source_version,
+        observed_at=obs.observed_at,
+        reason=f"All {len(checked)} requirement(s) satisfy allowed states {sorted(allowed)}",
+    )
+
+
 EvaluatorFn = Callable[
     [dict[str, Any], dict[str, Any], ObservationBundle, datetime],
     EvaluationOutput,
@@ -545,5 +632,11 @@ EVALUATOR_REGISTRY: dict[str, ConditionEvaluatorSpec] = {
         observation_kind="manual_attestation",
         default_max_age_hours=None,
         evaluate=_eval_manual_attestation,
+    ),
+    "requirements_traced": ConditionEvaluatorSpec(
+        name="requirements_traced",
+        observation_kind="requirements_traceability",
+        default_max_age_hours=None,
+        evaluate=_eval_requirements_traced,
     ),
 }

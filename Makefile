@@ -63,6 +63,12 @@ demo-graph:    ## Run the KAN-1 dependency graph, hidden dep & violation demo
 demo-graph-reset: ## Remove only the seeded graph demo data
 	PYTHONPATH=. uv run python scripts/demo_graph.py --reset
 
+demo-trace:    ## Run the KAN-1 requirements, ambiguity & traceability demo
+	PYTHONPATH=. uv run python scripts/demo_trace.py
+
+demo-trace-reset: ## Remove only the seeded requirements/traceability demo data
+	PYTHONPATH=. uv run python scripts/demo_trace.py --reset
+
 tunnel-url:    ## Print the current Cloudflare quick-tunnel URL (profile dev)
 	@docker compose logs tunnel 2>&1 | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -1
 

@@ -1,9 +1,11 @@
 [project]
 name = "odin-intent"
 version = "0.0.0"
-description = "ContextGuard intelligence module: intent (placeholder, no logic yet)"
+description = "ContextGuard intelligence module: deterministic requirements parsing, ambiguity detection, and traceability"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "pydantic>=2.8",
+]
 
 [build-system]
 requires = ["hatchling"]

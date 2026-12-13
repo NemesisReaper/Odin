@@ -467,6 +467,29 @@ def _load_observation_for_condition(
             expires_at=row["expires_at"],
         )
 
+    if cond_type == "requirements_traced":
+        from services.api.requirements_service import compute_change_traceability
+
+        tenant_id_val = conn.execute(
+            text("SELECT NULLIF(current_setting('odin.tenant_id', true), '')::uuid")
+        ).scalar_one_or_none()
+        if tenant_id_val is None:
+            return ObservationBundle(available=False, source="requirements_traceability")
+        matrix = compute_change_traceability(
+            conn,
+            tenant_id=UUID(str(tenant_id_val)),
+            change_id=change_id,
+        )
+        if matrix is None:
+            return ObservationBundle(available=False, source="requirements_traceability")
+        return ObservationBundle(
+            available=True,
+            observed=matrix,
+            source=f"intent_snapshot:v{matrix.get('snapshot_version')}",
+            source_version=str(matrix.get("snapshot_version") or ""),
+            observed_at=datetime.now(UTC),
+        )
+
     return ObservationBundle(available=False, source=cond_type)
 
 

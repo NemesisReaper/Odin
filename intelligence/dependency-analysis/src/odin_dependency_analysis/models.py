@@ -12,8 +12,8 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 EdgeResolution = Literal["static", "external", "unresolved"]
-EdgeRelation = Literal["imports", "reexports", "calls", "references", "contains"]
-NodeKind = Literal["file", "function", "class", "constant", "external_package"]
+EdgeRelation = Literal["imports", "reexports", "calls", "references", "contains", "covers"]
+NodeKind = Literal["file", "function", "class", "constant", "external_package", "requirement"]
 LanguageKind = Literal["python", "typescript", "javascript", "unknown"]
 RuleKind = Literal["forbidden_import", "layer_order", "no_component_cycles"]
 SeverityKind = Literal["critical", "high", "medium", "low"]

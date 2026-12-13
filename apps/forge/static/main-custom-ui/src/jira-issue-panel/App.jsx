@@ -44,7 +44,30 @@ const BADGE_STYLES = {
   active: { background: '#DCFFF1', color: '#216E4E' },
   expired: { background: '#F1F2F4', color: '#44546F' },
   revoked_frozen: { background: '#FFECEB', color: '#AE2A19' },
+  traced: { background: '#DCFFF1', color: '#216E4E' },
+  partial: { background: '#E9F2FF', color: '#0055CC' },
+  gap: { background: '#FFECEB', color: '#AE2A19' },
+  ambiguous: { background: '#FFF7D6', color: '#974F0C' },
+  draft: { background: '#F1F2F4', color: '#44546F' },
+  confirmed: { background: '#DCFFF1', color: '#216E4E' },
+  needs_reconfirmation: { background: '#FFF7D6', color: '#974F0C' },
+  clarified: { background: '#DCFFF1', color: '#216E4E' },
+  dismissed: { background: '#F1F2F4', color: '#44546F' },
 };
+
+function renderHighlightedText(text, passages) {
+  if (!text || !passages || passages.length === 0) return text;
+  const target = passages.find((p) => p && text.includes(p));
+  if (!target) return text;
+  const idx = text.indexOf(target);
+  return (
+    <>
+      {text.slice(0, idx)}
+      <mark style={{ background: '#FFF0B3', padding: '0 2px', borderRadius: 2 }}>{target}</mark>
+      {text.slice(idx + target.length)}
+    </>
+  );
+}
 
 function StatusBadge({ status }) {
   const key = (status || 'unknown').toLowerCase();
@@ -79,6 +102,7 @@ function App() {
     decisions: null,
     releases: [],
     impact: null,
+    requirements: null,
     error: null,
   });
   const [refreshing, setRefreshing] = useState(false);
@@ -105,9 +129,12 @@ function App() {
   const [repoErr, setRepoErr] = useState(null);
   const [createdToken, setCreatedToken] = useState(null);
   const [copiedToken, setCopiedToken] = useState(false);
+  const [reqBusy, setReqBusy] = useState(false);
+  const [reqError, setReqError] = useState(null);
+  const [clarNotes, setClarNotes] = useState({});
 
   const fetchChangeDetails = useCallback(async (changeId) => {
-    const [changeRes, evRes, auditRes, syncRes, coordRes, decRes, relRes, impactRes] =
+    const [changeRes, evRes, auditRes, syncRes, coordRes, decRes, relRes, impactRes, reqRes] =
       await Promise.all([
         invokeRemote({ path: `/v1/changes/${changeId}`, method: 'GET' }),
         invokeRemote({ path: `/v1/changes/${changeId}/evidence`, method: 'GET' }),
@@ -117,6 +144,7 @@ function App() {
         invokeRemote({ path: `/v1/changes/${changeId}/decisions`, method: 'GET' }),
         invokeRemote({ path: `/v1/changes/${changeId}/releases`, method: 'GET' }),
         invokeRemote({ path: `/v1/changes/${changeId}/impact`, method: 'GET' }),
+        invokeRemote({ path: `/v1/changes/${changeId}/requirements`, method: 'GET' }),
       ]);
 
     return {
@@ -128,6 +156,7 @@ function App() {
       decisions: decRes.status >= 200 && decRes.status < 300 ? decRes.body : null,
       releases: relRes.status >= 200 && relRes.status < 300 ? relRes.body?.releases || [] : [],
       impact: impactRes.status >= 200 && impactRes.status < 300 ? impactRes.body?.impact || null : null,
+      requirements: reqRes.status >= 200 && reqRes.status < 300 ? reqRes.body : null,
     };
   }, []);
 
@@ -385,6 +414,77 @@ function App() {
   useEffect(() => {
     loadPanel();
   }, [loadPanel]);
+
+  const handleRefreshRequirements = async () => {
+    if (!state.change?.id || reqBusy) return;
+    setReqBusy(true);
+    setReqError(null);
+    try {
+      const res = await invokeRemote({
+        path: `/v1/changes/${state.change.id}/requirements/refresh`,
+        method: 'POST',
+        headers: { 'Idempotency-Key': `req-refresh:${state.change.id}:${Date.now()}` },
+      });
+      if (res.status < 200 || res.status >= 300) {
+        setReqError(extractResponseError(res));
+        return;
+      }
+      const details = await fetchChangeDetails(state.change.id);
+      setState((prev) => ({ ...prev, ...details }));
+    } catch (err) {
+      setReqError(classifyThrownError(err));
+    } finally {
+      setReqBusy(false);
+    }
+  };
+
+  const handleConfirmSnapshot = async (snapshotId) => {
+    if (!state.change?.id || !snapshotId || reqBusy) return;
+    setReqBusy(true);
+    setReqError(null);
+    try {
+      const res = await invokeRemote({
+        path: `/v1/intent-snapshots/${snapshotId}/confirm`,
+        method: 'POST',
+        headers: { 'Idempotency-Key': `snap-confirm:${snapshotId}:${Date.now()}` },
+      });
+      if (res.status < 200 || res.status >= 300) {
+        setReqError(extractResponseError(res));
+        return;
+      }
+      const details = await fetchChangeDetails(state.change.id);
+      setState((prev) => ({ ...prev, ...details }));
+    } catch (err) {
+      setReqError(classifyThrownError(err));
+    } finally {
+      setReqBusy(false);
+    }
+  };
+
+  const handleResolveClarification = async (clarId, status) => {
+    if (!state.change?.id || !clarId || reqBusy) return;
+    const note = (clarNotes[clarId] || '').trim() || (status === 'clarified' ? 'Clarified by reviewer' : 'Dismissed by reviewer');
+    setReqBusy(true);
+    setReqError(null);
+    try {
+      const res = await invokeRemote({
+        path: `/v1/clarifications/${clarId}/resolve`,
+        method: 'POST',
+        headers: { 'Idempotency-Key': `clar-${status}:${clarId}:${Date.now()}` },
+        body: { status, note },
+      });
+      if (res.status < 200 || res.status >= 300) {
+        setReqError(extractResponseError(res));
+        return;
+      }
+      const details = await fetchChangeDetails(state.change.id);
+      setState((prev) => ({ ...prev, ...details }));
+    } catch (err) {
+      setReqError(classifyThrownError(err));
+    } finally {
+      setReqBusy(false);
+    }
+  };
 
   const handleSampleData = async (action) => {
     setSampleBusy(true);
@@ -1255,6 +1355,225 @@ python tools/odin-index/odin_index.py diff \\
               {(impact.blast_radius?.analysis_gaps?.skipped_files || []).length} · Unsupported languages:{' '}
               {(impact.blast_radius?.analysis_gaps?.unsupported_languages || []).length}
             </div>
+          </div>
+        )}
+      </div>
+
+      {/* Step 7: Requirements, Ambiguity, and Traceability */}
+      <div style={{ marginTop: 14 }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            marginBottom: 6,
+          }}
+        >
+          <span style={{ fontWeight: 600 }}>Requirements &amp; Traceability</span>
+          <div style={{ display: 'flex', gap: 6 }}>
+            {state.requirements?.snapshot &&
+              state.requirements.snapshot.status !== 'confirmed' && (
+                <button
+                  type="button"
+                  disabled={reqBusy}
+                  onClick={() => handleConfirmSnapshot(state.requirements.snapshot.id)}
+                >
+                  Confirm snapshot
+                </button>
+              )}
+            <button type="button" disabled={reqBusy} onClick={handleRefreshRequirements}>
+              {reqBusy ? 'Working…' : 'Derive requirements'}
+            </button>
+          </div>
+        </div>
+
+        {reqError && (
+          <div
+            style={{
+              padding: 8,
+              marginBottom: 8,
+              background: '#FFECEB',
+              border: '1px solid #F87168',
+              borderRadius: 4,
+              fontSize: 12,
+              color: '#AE2A19',
+            }}
+          >
+            <strong>{reqError.code}:</strong> {reqError.message}
+          </div>
+        )}
+
+        {!state.requirements?.snapshot ? (
+          <div style={{ fontSize: 12, color: '#626F86' }}>
+            No requirements snapshot derived yet. Refresh Jira sources, then click{' '}
+            <strong>Derive requirements</strong>.
+          </div>
+        ) : (
+          <div
+            style={{
+              padding: 8,
+              border: '1px solid #DCDFE4',
+              borderRadius: 4,
+              fontSize: 12,
+            }}
+          >
+            {state.requirements.snapshot.status === 'needs_reconfirmation' && (
+              <div
+                style={{
+                  padding: 6,
+                  marginBottom: 8,
+                  background: '#FFF7D6',
+                  border: '1px solid #F5CD47',
+                  borderRadius: 4,
+                  color: '#974F0C',
+                }}
+              >
+                <strong>Needs reconfirmation:</strong> Jira issue text changed since snapshot was
+                confirmed. Review diffs and confirm when ready.
+              </div>
+            )}
+
+            <div style={{ marginBottom: 6 }}>
+              Snapshot <strong>v{state.requirements.snapshot.version}</strong> ·{' '}
+              <StatusBadge status={state.requirements.snapshot.status} /> · Source version:{' '}
+              <code>{state.requirements.snapshot.source_version || '—'}</code>
+            </div>
+
+            {state.requirements.traceability?.rows?.length === 0 ? (
+              <div style={{ color: '#626F86', marginBottom: 6 }}>
+                No Acceptance Criteria heading found in Jira issue text (none invented).
+              </div>
+            ) : (
+              <>
+                <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                  Acceptance Criteria &amp; Traceability Matrix
+                </div>
+                <table
+                  style={{
+                    width: '100%',
+                    borderCollapse: 'collapse',
+                    fontSize: 12,
+                    marginBottom: 8,
+                  }}
+                >
+                  <thead>
+                    <tr style={{ textAlign: 'left', borderBottom: '1px solid #DCDFE4' }}>
+                      <th style={{ padding: '4px 6px' }}>ID</th>
+                      <th style={{ padding: '4px 6px' }}>Criterion</th>
+                      <th style={{ padding: '4px 6px' }}>Impl</th>
+                      <th style={{ padding: '4px 6px' }}>Tests</th>
+                      <th style={{ padding: '4px 6px' }}>State</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(state.requirements.traceability?.rows || []).map((row) => {
+                      const openPassages = (state.requirements.clarifications || [])
+                        .filter((c) => c.req_id === row.req_id && c.status === 'open')
+                        .map((c) => c.passage);
+                      return (
+                        <tr key={row.req_id} style={{ borderBottom: '1px solid #F1F2F4' }}>
+                          <td style={{ padding: '4px 6px', whiteSpace: 'nowrap' }}>
+                            <code>{row.req_id}</code>
+                          </td>
+                          <td style={{ padding: '4px 6px' }}>
+                            {renderHighlightedText(row.text, openPassages)}
+                          </td>
+                          <td style={{ padding: '4px 6px' }}>
+                            <StatusBadge status={row.implementation} />
+                          </td>
+                          <td style={{ padding: '4px 6px' }}>
+                            {row.tests === 'covers_present'
+                              ? `${row.test_links.length} covers`
+                              : 'none'}
+                          </td>
+                          <td style={{ padding: '4px 6px' }}>
+                            <StatusBadge status={row.state} />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </>
+            )}
+
+            {(state.requirements.clarifications || []).length > 0 && (
+              <div style={{ marginTop: 8 }}>
+                <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                  Clarification Questions ({state.requirements.clarifications.length})
+                </div>
+                {state.requirements.clarifications.map((cl) => (
+                  <div
+                    key={cl.id}
+                    style={{
+                      padding: 6,
+                      marginBottom: 6,
+                      background: cl.status === 'open' ? '#FFF7D6' : '#F7F8F9',
+                      border: '1px solid #DCDFE4',
+                      borderRadius: 4,
+                    }}
+                  >
+                    <div>
+                      <code>{cl.req_id}</code> · <StatusBadge status={cl.status} /> ·{' '}
+                      <code>{cl.rule_id}</code> · flagged:{' '}
+                      <mark style={{ background: '#FFE380' }}>{cl.passage}</mark>
+                    </div>
+                    <div style={{ marginTop: 3 }}>{cl.question}</div>
+                    {cl.suggested_wording && (
+                      <div style={{ marginTop: 2, color: '#44546F', fontStyle: 'italic' }}>
+                        Suggested testable template: {cl.suggested_wording}
+                      </div>
+                    )}
+                    {cl.status === 'open' ? (
+                      <div style={{ marginTop: 6, display: 'flex', gap: 6, alignItems: 'center' }}>
+                        <input
+                          type="text"
+                          value={clarNotes[cl.id] || ''}
+                          onChange={(e) =>
+                            setClarNotes((prev) => ({ ...prev, [cl.id]: e.target.value }))
+                          }
+                          placeholder="Clarification note or dismissal reason..."
+                          style={{ flex: 1, fontSize: 12 }}
+                        />
+                        <button
+                          type="button"
+                          disabled={reqBusy}
+                          onClick={() => handleResolveClarification(cl.id, 'clarified')}
+                        >
+                          Mark clarified
+                        </button>
+                        <button
+                          type="button"
+                          disabled={reqBusy}
+                          onClick={() => handleResolveClarification(cl.id, 'dismissed')}
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    ) : (
+                      <div style={{ marginTop: 3, color: '#626F86' }}>
+                        Note: {cl.resolution_note} (by {cl.resolved_by || 'human'})
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {(state.requirements.traceability?.orphan_changes || []).length > 0 && (
+              <div style={{ marginTop: 8 }}>
+                <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                  Orphan Changes ({state.requirements.traceability.orphan_changes.length})
+                </div>
+                <ul style={{ margin: 0, paddingLeft: 18 }}>
+                  {state.requirements.traceability.orphan_changes.map((o) => (
+                    <li key={o.node_key}>
+                      <code>{o.node_key}</code> ({o.component || 'unassigned'})
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         )}
       </div>

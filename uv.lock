@@ -538,6 +538,7 @@ dependencies = [
     { name = "odin-decision-drift" },
     { name = "odin-dependency-analysis" },
     { name = "odin-evidence" },
+    { name = "odin-intent" },
     { name = "odin-policy" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pydantic-settings" },
@@ -554,6 +555,7 @@ requires-dist = [
     { name = "odin-decision-drift", editable = "intelligence/decision-drift" },
     { name = "odin-dependency-analysis", editable = "intelligence/dependency-analysis" },
     { name = "odin-evidence", editable = "packages/evidence" },
+    { name = "odin-intent", editable = "intelligence/intent" },
     { name = "odin-policy", editable = "packages/policy" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
     { name = "pydantic-settings", specifier = ">=2.4" },
@@ -625,6 +627,12 @@ requires-dist = [
 name = "odin-intent"
 version = "0.0.0"
 source = { editable = "intelligence/intent" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.8" }]
 
 [[package]]
 name = "odin-mcp-server"

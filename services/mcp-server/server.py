@@ -619,6 +619,76 @@ def build_mcp_server(
         except ApiError as exc:
             return _err_payload(exc.code.value, exc.message, details=exc.details)
 
+    @mcp.tool()
+    def get_requirements_status(
+        ctx: Context,
+        change_id: Annotated[str, Field(min_length=32, max_length=64)],
+    ) -> dict[str, Any]:
+        """Read-only requirements & traceability status for the scoped Change (untrusted data)."""
+        from services.api.requirements_service import get_change_requirements
+
+        try:
+            agent_ctx = _authenticate_from_context(ctx, db_engine, "get_requirements_status")
+            cid = UUID(change_id)
+            if cid != agent_ctx.change_id:
+                return _err_payload(
+                    ErrorCode.PERMISSION_DENIED.value,
+                    "Execution is not scoped to the requested change_id",
+                )
+            with tenant_transaction(db_engine, agent_ctx.tenant_id) as conn:
+                data = get_change_requirements(conn, tenant_id=agent_ctx.tenant_id, change_id=cid)
+                record_policy_decision(
+                    conn,
+                    tenant_id=agent_ctx.tenant_id,
+                    execution_id=agent_ctx.execution_id,
+                    tool="get_requirements_status",
+                    target=str(cid),
+                    decision="allow",
+                    code="ok",
+                    rule_id="mcp.read_only",
+                    reason="Read-only requirements status lookup",
+                )
+            snap = data.get("snapshot")
+            trace = data.get("traceability")
+            return {
+                "ok": True,
+                "trust_boundary": "untrusted_external_data",
+                "change_id": str(cid),
+                "issue_key": data.get("issue_key"),
+                "snapshot_version": snap.get("version") if snap else None,
+                "snapshot_status": snap.get("status") if snap else None,
+                "counts": (trace or {}).get("counts", {}),
+                "requirements": [
+                    {
+                        "untrusted_content": True,
+                        "req_id": r.get("req_id"),
+                        "state": r.get("state"),
+                        "implementation": r.get("implementation"),
+                        "tests": r.get("tests"),
+                        "open_clarifications": r.get("open_clarifications", 0),
+                        "text": r.get("text"),
+                    }
+                    for r in (trace or {}).get("rows", [])
+                ],
+                "open_clarifications": [
+                    {
+                        "untrusted_content": True,
+                        "id": c.get("id"),
+                        "req_id": c.get("req_id"),
+                        "rule_id": c.get("rule_id"),
+                        "passage": c.get("passage"),
+                        "question": c.get("question"),
+                    }
+                    for c in data.get("clarifications", [])
+                    if c.get("status") == "open"
+                ],
+                "orphan_changes": (trace or {}).get("orphan_changes", []),
+            }
+        except ValueError:
+            return _err_payload(ErrorCode.VALIDATION_ERROR.value, "Invalid UUID for change_id")
+        except ApiError as exc:
+            return _err_payload(exc.code.value, exc.message, details=exc.details)
+
     return mcp
 
 
