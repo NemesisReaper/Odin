@@ -208,6 +208,7 @@ def _serialize_prediction(row: dict[str, Any]) -> dict[str, Any]:
         "feature_snapshot": dict(row["feature_snapshot"] or {}),
         "contributing_factors": list(row["contributing_factors"] or []),
         "is_seeded": bool(row["is_seeded"]),
+        "is_sample": bool(row["is_seeded"]),
         "created_at": row["created_at"].isoformat(),
     }
 
@@ -230,6 +231,7 @@ def _serialize_outcome(row: dict[str, Any]) -> dict[str, Any]:
         "verified_at": row["verified_at"].isoformat() if row.get("verified_at") else None,
         "supersedes_id": str(row["supersedes_id"]) if row.get("supersedes_id") else None,
         "is_seeded": bool(row["is_seeded"]),
+        "is_sample": bool(row["is_seeded"]),
     }
 
 
@@ -320,6 +322,7 @@ def report_release_outcome(
             "outcome_type": outcome_type,
             "severity": severity,
             "seeded": seeded_flag,
+            "sample": seeded_flag,
         },
     )
     return _serialize_outcome(row)
@@ -446,6 +449,8 @@ def verify_release_outcome(
                     "title": c_row["title"],
                     "body": c_row["body"],
                     "status": c_row["status"],
+                    "is_seeded": bool(c_row["is_seeded"]),
+                    "is_sample": bool(c_row["is_seeded"]),
                 }
             )
 
@@ -465,6 +470,7 @@ def verify_release_outcome(
             "outcome_type": updated["outcome_type"],
             "lesson_candidates_created": len(candidates_created),
             "seeded": bool(updated["is_seeded"]),
+            "sample": bool(updated["is_seeded"]),
         },
     )
     return {
@@ -517,6 +523,7 @@ def sync_and_get_risk_radar(
     change_id: UUID | None = None,
     component: str | None = None,
     release_id: UUID | None = None,
+    include_sample: bool = False,
 ) -> dict[str, Any]:
     """Reopen expired acceptances, normalize risk items, and return separate dimensions."""
     now = datetime.now(UTC)
@@ -599,68 +606,158 @@ def sync_and_get_risk_radar(
                 r["accepted_expires_at"].isoformat() if r.get("accepted_expires_at") else None
             ),
             "is_seeded": bool(r["is_seeded"]),
+            "is_sample": bool(r["is_seeded"]),
         }
         for r in rows
     ]
+    real_items = [i for i in items if not i["is_seeded"]]
+    sample_items = [i for i in items if i["is_seeded"]]
+    returned_items = items if include_sample else real_items
 
     latest_pred = None
     outcomes: list[dict[str, Any]] = []
     candidates: list[dict[str, Any]] = []
     lessons: list[dict[str, Any]] = []
     if change_id is not None:
-        p_row = (
-            conn.execute(
-                text(
-                    """
-                    SELECT id, release_id, change_id, policy_version, risk_band, label,
-                           missing_inputs, feature_snapshot, contributing_factors,
-                           is_seeded, created_at
-                    FROM release_prediction WHERE change_id = :cid
-                    ORDER BY created_at DESC LIMIT 1
-                    """
-                ),
-                {"cid": change_id},
+        if include_sample:
+            p_row = (
+                conn.execute(
+                    text(
+                        """
+                        SELECT id, release_id, change_id, policy_version, risk_band, label,
+                               missing_inputs, feature_snapshot, contributing_factors,
+                               is_seeded, created_at
+                        FROM release_prediction WHERE change_id = :cid
+                        ORDER BY created_at DESC LIMIT 1
+                        """
+                    ),
+                    {"cid": change_id},
+                )
+                .mappings()
+                .first()
             )
-            .mappings()
-            .first()
-        )
+            o_rows = (
+                conn.execute(
+                    text(
+                        """
+                        SELECT id, release_id, change_id, outcome_type, severity, jira_key,
+                               occurred_at, notes, source, status, reported_by, reported_at,
+                               verified_by, verified_at, supersedes_id, is_seeded
+                        FROM release_outcome WHERE change_id = :cid
+                        ORDER BY occurred_at DESC LIMIT 20
+                        """
+                    ),
+                    {"cid": change_id},
+                )
+                .mappings()
+                .all()
+            )
+            c_rows = (
+                conn.execute(
+                    text(
+                        """
+                        SELECT id, change_id, release_id, outcome_id, prediction_id,
+                               component, rule_id, record_type, title, body, status,
+                               approved_by, approved_at, is_seeded, created_at
+                        FROM lesson_candidate WHERE change_id = :cid
+                        ORDER BY created_at DESC LIMIT 20
+                        """
+                    ),
+                    {"cid": change_id},
+                )
+                .mappings()
+                .all()
+            )
+            m_rows = (
+                conn.execute(
+                    text(
+                        """
+                        SELECT id, component, rule_id, record_type, title, body, provenance,
+                               source_links, supersedes_id, status, approved_by, approved_at,
+                               is_seeded
+                        FROM memory_record
+                        WHERE change_id = :cid OR status = 'active'
+                        ORDER BY approved_at DESC LIMIT 20
+                        """
+                    ),
+                    {"cid": change_id},
+                )
+                .mappings()
+                .all()
+            )
+        else:
+            p_row = (
+                conn.execute(
+                    text(
+                        """
+                        SELECT id, release_id, change_id, policy_version, risk_band, label,
+                               missing_inputs, feature_snapshot, contributing_factors,
+                               is_seeded, created_at
+                        FROM release_prediction
+                        WHERE change_id = :cid AND is_seeded = false
+                        ORDER BY created_at DESC LIMIT 1
+                        """
+                    ),
+                    {"cid": change_id},
+                )
+                .mappings()
+                .first()
+            )
+            o_rows = (
+                conn.execute(
+                    text(
+                        """
+                        SELECT id, release_id, change_id, outcome_type, severity, jira_key,
+                               occurred_at, notes, source, status, reported_by, reported_at,
+                               verified_by, verified_at, supersedes_id, is_seeded
+                        FROM release_outcome
+                        WHERE change_id = :cid AND is_seeded = false
+                        ORDER BY occurred_at DESC LIMIT 20
+                        """
+                    ),
+                    {"cid": change_id},
+                )
+                .mappings()
+                .all()
+            )
+            c_rows = (
+                conn.execute(
+                    text(
+                        """
+                        SELECT id, change_id, release_id, outcome_id, prediction_id,
+                               component, rule_id, record_type, title, body, status,
+                               approved_by, approved_at, is_seeded, created_at
+                        FROM lesson_candidate
+                        WHERE change_id = :cid AND is_seeded = false
+                        ORDER BY created_at DESC LIMIT 20
+                        """
+                    ),
+                    {"cid": change_id},
+                )
+                .mappings()
+                .all()
+            )
+            m_rows = (
+                conn.execute(
+                    text(
+                        """
+                        SELECT id, component, rule_id, record_type, title, body, provenance,
+                               source_links, supersedes_id, status, approved_by, approved_at,
+                               is_seeded
+                        FROM memory_record
+                        WHERE (change_id = :cid OR status = 'active') AND is_seeded = false
+                        ORDER BY approved_at DESC LIMIT 20
+                        """
+                    ),
+                    {"cid": change_id},
+                )
+                .mappings()
+                .all()
+            )
+
         if p_row is not None:
             latest_pred = _serialize_prediction(dict(p_row))
-
-        o_rows = (
-            conn.execute(
-                text(
-                    """
-                    SELECT id, release_id, change_id, outcome_type, severity, jira_key,
-                           occurred_at, notes, source, status, reported_by, reported_at,
-                           verified_by, verified_at, supersedes_id, is_seeded
-                    FROM release_outcome WHERE change_id = :cid
-                    ORDER BY occurred_at DESC LIMIT 20
-                    """
-                ),
-                {"cid": change_id},
-            )
-            .mappings()
-            .all()
-        )
         outcomes = [_serialize_outcome(dict(o)) for o in o_rows]
-
-        c_rows = (
-            conn.execute(
-                text(
-                    """
-                    SELECT id, change_id, release_id, outcome_id, prediction_id,
-                           component, rule_id, record_type, title, body, status,
-                           approved_by, approved_at, is_seeded, created_at
-                    FROM lesson_candidate WHERE change_id = :cid
-                    ORDER BY created_at DESC LIMIT 20
-                    """
-                ),
-                {"cid": change_id},
-            )
-            .mappings()
-            .all()
-        )
         candidates = [
             {
                 "id": str(c["id"]),
@@ -670,26 +767,10 @@ def sync_and_get_risk_radar(
                 "status": c["status"],
                 "approved_by": c.get("approved_by"),
                 "is_seeded": bool(c["is_seeded"]),
+                "is_sample": bool(c["is_seeded"]),
             }
             for c in c_rows
         ]
-
-        m_rows = (
-            conn.execute(
-                text(
-                    """
-                    SELECT id, component, rule_id, record_type, title, body, provenance,
-                           source_links, supersedes_id, status, approved_by, approved_at, is_seeded
-                    FROM memory_record
-                    WHERE change_id = :cid OR status = 'active'
-                    ORDER BY approved_at DESC LIMIT 20
-                    """
-                ),
-                {"cid": change_id},
-            )
-            .mappings()
-            .all()
-        )
         lessons = [
             {
                 "id": str(m["id"]),
@@ -702,18 +783,33 @@ def sync_and_get_risk_radar(
                 "approved_by": m["approved_by"],
                 "approved_at": m["approved_at"].isoformat(),
                 "is_seeded": bool(m["is_seeded"]),
+                "is_sample": bool(m["is_seeded"]),
             }
             for m in m_rows
         ]
 
     # Note: deliberately NO combined numeric score field anywhere!
     return {
-        "items": items,
+        "include_sample": include_sample,
+        "items": returned_items,
         "counts": {
-            "open": sum(1 for i in items if i["status"] == "open"),
-            "accepted": sum(1 for i in items if i["status"] == "accepted"),
+            "open": sum(1 for i in real_items if i["status"] == "open"),
+            "accepted": sum(1 for i in real_items if i["status"] == "accepted"),
             "high_or_critical": sum(
-                1 for i in items if i["status"] == "open" and i["severity"] in ("high", "critical")
+                1
+                for i in real_items
+                if i["status"] == "open" and i["severity"] in ("high", "critical")
+            ),
+        },
+        "sample_counts": {
+            "label": "demo/sample items (excluded by default)",
+            "total": len(sample_items),
+            "open": sum(1 for i in sample_items if i["status"] == "open"),
+            "accepted": sum(1 for i in sample_items if i["status"] == "accepted"),
+            "high_or_critical": sum(
+                1
+                for i in sample_items
+                if i["status"] == "open" and i["severity"] in ("high", "critical")
             ),
         },
         "latest_prediction": latest_pred,
@@ -759,6 +855,7 @@ def _sync_risk_items_for_change(conn: Connection, *, tenant_id: UUID, change_id:
                     severity = EXCLUDED.severity,
                     freshness = EXCLUDED.freshness,
                     evidence_confidence = EXCLUDED.evidence_confidence,
+                    is_seeded = EXCLUDED.is_seeded,
                     updated_at = now()
                 """
             ),
@@ -820,7 +917,8 @@ def _sync_risk_items_for_change(conn: Connection, *, tenant_id: UUID, change_id:
         conn.execute(
             text(
                 """
-                SELECT e.id, e.source_type, e.source_external_id, e.sync_status, e.evidence_type
+                SELECT e.id, e.source_type, e.source_external_id, e.sync_status,
+                       e.evidence_type, e.excerpt
                 FROM evidence e
                 JOIN change_evidence ce ON ce.evidence_id = e.id AND ce.tenant_id = e.tenant_id
                 WHERE ce.change_id = :cid AND e.valid_until IS NULL AND e.sync_status <> 'fresh'
@@ -832,6 +930,12 @@ def _sync_risk_items_for_change(conn: Connection, *, tenant_id: UUID, change_id:
         .all()
     )
     for ev in stale_evs:
+        ev_excerpt = str(ev.get("excerpt") or "")
+        ev_seeded = (
+            str(ev["source_type"]).startswith("sample_")
+            or "[SAMPLE]" in ev_excerpt
+            or "[SEEDED" in ev_excerpt
+        )
         _upsert(
             fingerprint=_fp(f"stale_ev:{ev['source_type']}:{ev['source_external_id']}"),
             shared_cause="stale_evidence",
@@ -842,6 +946,7 @@ def _sync_risk_items_for_change(conn: Connection, *, tenant_id: UUID, change_id:
             likelihood_band="n/a",
             evidence_confidence=derive_evidence_confidence([str(ev["evidence_type"])]),
             freshness=str(ev["sync_status"]),
+            is_seeded=ev_seeded,
         )
 
     # C. Open reassessment tasks.
@@ -849,7 +954,7 @@ def _sync_risk_items_for_change(conn: Connection, *, tenant_id: UUID, change_id:
         conn.execute(
             text(
                 """
-                SELECT rt.id, rt.reason
+                SELECT rt.id, rt.reason, d.rationale
                 FROM reassessment_task rt
                 JOIN decision d ON d.id = rt.decision_id
                 WHERE d.change_id = :cid AND rt.status = 'open'
@@ -861,6 +966,14 @@ def _sync_risk_items_for_change(conn: Connection, *, tenant_id: UUID, change_id:
         .all()
     )
     for t in tasks:
+        t_reason = str(t["reason"] or "")
+        t_rat = str(t.get("rationale") or "")
+        t_seeded = (
+            "[SAMPLE]" in t_reason
+            or "[SEEDED" in t_reason
+            or "[SAMPLE]" in t_rat
+            or "[SEEDED" in t_rat
+        )
         _upsert(
             fingerprint=_fp(f"reassessment:{t['id']}"),
             shared_cause="decision_drift",
@@ -871,6 +984,7 @@ def _sync_risk_items_for_change(conn: Connection, *, tenant_id: UUID, change_id:
             likelihood_band="medium",
             evidence_confidence="human_statement",
             freshness="stale",
+            is_seeded=t_seeded,
         )
 
     # D. Irreversible rollback releases.
@@ -1065,7 +1179,12 @@ def approve_lesson_candidate(
         outcome="success",
         trace_id=get_trace_id(),
         request_id=get_request_id(),
-        payload={"candidate_id": str(candidate_id), "record_type": mem["record_type"]},
+        payload={
+            "candidate_id": str(candidate_id),
+            "record_type": mem["record_type"],
+            "seeded": bool(mem["is_seeded"]),
+            "sample": bool(mem["is_seeded"]),
+        },
     )
     return {
         "id": str(mem["id"]),
@@ -1078,6 +1197,7 @@ def approve_lesson_candidate(
         "approved_by": mem["approved_by"],
         "approved_at": mem["approved_at"].isoformat(),
         "is_seeded": bool(mem["is_seeded"]),
+        "is_sample": bool(mem["is_seeded"]),
     }
 
 

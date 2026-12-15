@@ -121,6 +121,38 @@ def test_calibration_anti_leakage_sample_gating_and_seeded_exclusion() -> None:
     assert bands["low"]["status"] == "insufficient data"
     assert bands["low"]["adverse_rate"] is None
 
+    # Combined seeded + real rows MUST NEVER contain a rate or "calibrated" status.
+    mixed = evaluate_calibration(pairs, min_calibration_n=10, include_seeded=True)
+    assert mixed["seeded_disclaimer"] == "illustrative, seeded; not evidence of predictive accuracy"
+    assert mixed["real_verified_pairs"] == 10
+    assert mixed["seeded_verified_pairs"] == 5
+    for pol in mixed["policies"]:
+        for band in pol["bands"]:
+            assert band["adverse_rate"] is None
+            assert band["status"] != "calibrated"
+            assert band["status"] == "illustrative, seeded; not evidence of predictive accuracy"
+
+    # Seeded-only rows (even with N >= 10) MUST NEVER contain a rate or "calibrated" status.
+    seeded_only = [
+        {
+            "policy_version": "risk-heuristic-v1",
+            "risk_band": "high",
+            "prediction_created_at": now - timedelta(days=15 - i),
+            "outcome_occurred_at": now - timedelta(days=15 - i) + timedelta(hours=3),
+            "outcome_type": "incident" if i < 8 else "success",
+            "outcome_status": "verified",
+            "is_seeded": True,
+        }
+        for i in range(12)
+    ]
+    seeded_rep = evaluate_calibration(seeded_only, min_calibration_n=10, include_seeded=True)
+    assert seeded_rep["total_verified_pairs"] == 12
+    for pol in seeded_rep["policies"]:
+        for band in pol["bands"]:
+            assert band["adverse_rate"] is None
+            assert band["status"] != "calibrated"
+            assert band["status"] == "illustrative, seeded; not evidence of predictive accuracy"
+
     # Lesson templates.
     cands = generate_lesson_candidates(
         predicted_band="low",

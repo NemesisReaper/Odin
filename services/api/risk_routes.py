@@ -187,9 +187,15 @@ def change_risk_route(
     change_id: UUID,
     ctx: ForgeAuth,
     engine: Annotated[Engine, Depends(get_db_engine)],
+    include_sample: bool = False,
 ) -> dict:
     with tenant_transaction(engine, ctx.tenant_id) as conn:
-        return sync_and_get_risk_radar(conn, tenant_id=ctx.tenant_id, change_id=change_id)
+        return sync_and_get_risk_radar(
+            conn,
+            tenant_id=ctx.tenant_id,
+            change_id=change_id,
+            include_sample=include_sample,
+        )
 
 
 @router.get("/v1/risk-items")
@@ -199,6 +205,7 @@ def risk_items_route(
     change_id: UUID | None = None,
     component: str | None = None,
     release_id: UUID | None = None,
+    include_sample: bool = False,
 ) -> dict:
     with tenant_transaction(engine, ctx.tenant_id) as conn:
         return sync_and_get_risk_radar(
@@ -207,6 +214,7 @@ def risk_items_route(
             change_id=change_id,
             component=component,
             release_id=release_id,
+            include_sample=include_sample,
         )
 
 

@@ -14,6 +14,7 @@ from typing import Any
 
 ADVERSE_OUTCOMES = frozenset({"defect", "incident", "rollback", "hotfix"})
 CLEAN_OUTCOMES = frozenset({"success"})
+SEEDED_CALIBRATION_LABEL = "illustrative, seeded; not evidence of predictive accuracy"
 
 
 def evaluate_calibration(
@@ -22,17 +23,26 @@ def evaluate_calibration(
     min_calibration_n: int = 10,
     include_seeded: bool = False,
 ) -> dict[str, Any]:
-    """Compute per-policy-version, per-band categorical calibration with leakage & sample gating."""
+    """Compute per-policy-version, per-band categorical calibration with leakage & sample gating.
+
+    When `include_seeded=True` (or if any included pair is seeded), counts-only rows are returned
+    with `adverse_rate=None` and status `SEEDED_CALIBRATION_LABEL`.
+    Real calibration (`include_seeded=False`) uses real verified outcomes only and returns
+    `"insufficient data"` below `min_calibration_n`.
+    """
     excluded_unverified = 0
     excluded_leakage = 0
     excluded_seeded = 0
     valid_pairs: list[dict[str, Any]] = []
+    real_pairs_count = 0
+    seeded_pairs_count = 0
 
     earliest: datetime | None = None
     latest: datetime | None = None
 
     for p in pairs:
-        if bool(p.get("is_seeded", False)) and not include_seeded:
+        is_seeded_row = bool(p.get("is_seeded", False))
+        if is_seeded_row and not include_seeded:
             excluded_seeded += 1
             continue
         if str(p.get("outcome_status") or "").lower() != "verified":
@@ -44,10 +54,18 @@ def evaluate_calibration(
             excluded_leakage += 1
             continue
         valid_pairs.append(p)
+        if is_seeded_row:
+            seeded_pairs_count += 1
+        else:
+            real_pairs_count += 1
         if earliest is None or pred_ts < earliest:
             earliest = pred_ts
         if latest is None or occ_ts > latest:
             latest = occ_ts
+
+    # Any view that includes seeded data (even combined with real rows) MUST return counts only
+    # and NEVER a rate or a "calibrated" status.
+    contains_or_allows_seeded = include_seeded or seeded_pairs_count > 0
 
     by_policy: dict[str, dict[str, dict[str, int]]] = {}
     for p in valid_pairs:
@@ -66,7 +84,18 @@ def evaluate_calibration(
         for band in ("low", "medium", "high", "unknown"):
             c = bands.get(band, {"adverse": 0, "clean": 0, "total": 0})
             n = c["total"]
-            if n < min_calibration_n:
+            if contains_or_allows_seeded:
+                rows.append(
+                    {
+                        "predicted_band": band,
+                        "n": n,
+                        "adverse_count": c["adverse"],
+                        "clean_count": c["clean"],
+                        "adverse_rate": None,
+                        "status": SEEDED_CALIBRATION_LABEL,
+                    }
+                )
+            elif n < min_calibration_n:
                 rows.append(
                     {
                         "predicted_band": band,
@@ -98,12 +127,10 @@ def evaluate_calibration(
             "no probabilistic model is used."
         ),
         "include_seeded": include_seeded,
-        "seeded_disclaimer": (
-            "seeded for demonstration; not evidence of predictive accuracy"
-            if include_seeded
-            else None
-        ),
+        "seeded_disclaimer": SEEDED_CALIBRATION_LABEL if contains_or_allows_seeded else None,
         "total_verified_pairs": len(valid_pairs),
+        "real_verified_pairs": real_pairs_count,
+        "seeded_verified_pairs": seeded_pairs_count,
         "excluded": {
             "unverified": excluded_unverified,
             "leakage_prediction_after_outcome": excluded_leakage,

@@ -1860,7 +1860,13 @@ python tools/odin-index/odin_index.py diff \\
             )}
 
             <div style={{ fontWeight: 600, marginBottom: 4 }}>
-              Risk Radar ({riskData.items?.length || 0} items — separate dimensions, no merged score)
+              Risk Radar ({riskData.items?.length || 0} real items — separate dimensions, no merged
+              score)
+              {riskData.sample_counts && riskData.sample_counts.total > 0 && (
+                <span style={{ fontWeight: 400, color: '#626F86', marginLeft: 6 }}>
+                  · {riskData.sample_counts.total} demo/sample item(s) excluded by default
+                </span>
+              )}
             </div>
             {(!riskData.items || riskData.items.length === 0) ? (
               <div style={{ color: '#626F86', marginBottom: 8 }}>No open risk items.</div>
@@ -1901,11 +1907,23 @@ python tools/odin-index/odin_index.py diff \\
             </div>
             {calibData && (
               <div style={{ marginBottom: 6, color: '#44546F' }}>
-                Verified pairs: <strong>{calibData.total_verified_pairs}</strong> (min n=
-                {calibData.min_calibration_n}) ·{' '}
-                {calibData.total_verified_pairs < calibData.min_calibration_n
-                  ? 'insufficient data'
-                  : 'categorical bands calibrated'}
+                {calibData.include_seeded || calibData.seeded_disclaimer ? (
+                  <span>
+                    Counts only ({calibData.total_verified_pairs} pairs) —{' '}
+                    <em>
+                      {calibData.seeded_disclaimer ||
+                        'illustrative, seeded; not evidence of predictive accuracy'}
+                    </em>
+                  </span>
+                ) : (
+                  <span>
+                    Real verified pairs: <strong>{calibData.total_verified_pairs}</strong> (min n=
+                    {calibData.min_calibration_n}) ·{' '}
+                    {calibData.total_verified_pairs < calibData.min_calibration_n
+                      ? 'insufficient data'
+                      : 'categorical bands calibrated'}
+                  </span>
+                )}
               </div>
             )}
             {releases.length > 0 && (

@@ -280,6 +280,8 @@ def get_change_overview(
         "requirements": req_summary,
         "risk_radar": {
             "counts": risk_radar["counts"],
+            "sample_counts": risk_radar["sample_counts"],
+            "include_sample": risk_radar["include_sample"],
             "latest_prediction_band": (
                 risk_radar["latest_prediction"]["risk_band"]
                 if risk_radar.get("latest_prediction")

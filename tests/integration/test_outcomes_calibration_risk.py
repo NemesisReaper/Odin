@@ -206,3 +206,221 @@ def test_step10_authz_rejects_agents_and_enforces_cross_tenant_rls(
     # Cross-tenant isolation: Tenant B sees zero risk items from Tenant A.
     b_risk = client.get(f"/v1/changes/{change_id}/risk", headers=hb).json()
     assert b_risk["items"] == []
+
+
+def test_risk_radar_and_overview_default_to_real_only_and_label_sample_counts(
+    app_engine: Engine,
+) -> None:
+    client = _make_client(app_engine)
+    cloud, inst = unique_tenant_claims("s10-radar-sep")
+    fit = make_fit_token(cloud_id=cloud, installation_id=inst, principal="human-radar")
+    headers = {"Authorization": f"Bearer {fit}"}
+
+    ch_res = client.post(
+        "/v1/changes",
+        headers={**headers, "Idempotency-Key": f"ch-{uuid4()}"},
+        json={"source_type": "jira_issue", "source_external_id": "KAN-1"},
+    )
+    ch_id = ch_res.json()["id"]
+    tenant_id = UUID(client.get("/v1/whoami", headers=headers).json()["tenant"]["id"])
+
+    # Seed one real Jira evidence (produces real ambiguity finding -> real risk item)
+    # AND one [SAMPLE] finding + [SEEDED-OUTCOME] irreversible release (-> sample risk items).
+    _seed_jira_evidence(
+        app_engine,
+        tenant_id=tenant_id,
+        change_id=UUID(ch_id),
+        issue_key="KAN-1",
+        excerpt=KAN1_V1,
+        source_version="v1",
+    )
+    client.post(
+        f"/v1/changes/{ch_id}/requirements/refresh",
+        headers={**headers, "Idempotency-Key": f"req-{uuid4()}"},
+    )
+    with tenant_transaction(app_engine, tenant_id) as conn:
+        conn.execute(
+            text(
+                "INSERT INTO finding (tenant_id, change_id, rule_id, severity, status, source, "
+                "title, fingerprint) VALUES (:t, :c, 'sample_rule', 'high', 'open', 'sample', "
+                "'[SAMPLE] Demo architecture violation', :fp)"
+            ),
+            {"t": tenant_id, "c": UUID(ch_id), "fp": f"sample-fp-{uuid4()}"},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO release (tenant_id, change_id, version_label, status, created_by, "
+                "rollback_analysis) VALUES (:t, :c, '[SEEDED-OUTCOME] v9.9.9', 'draft', "
+                "'demo-user', CAST('{\"irreversible_count\": 1}' AS jsonb))"
+            ),
+            {"t": tenant_id, "c": UUID(ch_id)},
+        )
+
+    # Default risk radar: real items only; sample counts reported separately & labelled.
+    radar = client.get(f"/v1/changes/{ch_id}/risk", headers=headers).json()
+    assert radar["include_sample"] is False
+    assert len(radar["items"]) >= 1
+    assert all(not i["is_seeded"] and not i["is_sample"] for i in radar["items"])
+    assert radar["counts"]["open"] == len(radar["items"])
+    assert radar["sample_counts"]["total"] >= 2
+    assert radar["sample_counts"]["open"] >= 2
+    assert "demo/sample" in radar["sample_counts"]["label"]
+
+    # Overview summary also defaults to real counts and labels sample_counts separately.
+    ov = client.get(f"/v1/changes/{ch_id}/overview", headers=headers).json()
+    assert ov["risk_radar"]["include_sample"] is False
+    assert ov["risk_radar"]["counts"]["open"] == radar["counts"]["open"]
+    assert ov["risk_radar"]["sample_counts"]["total"] == radar["sample_counts"]["total"]
+    assert "demo/sample" in ov["risk_radar"]["sample_counts"]["label"]
+
+    # Explicit include_sample=true returns both real and sample items.
+    radar_all = client.get(f"/v1/changes/{ch_id}/risk?include_sample=true", headers=headers).json()
+    assert radar_all["include_sample"] is True
+    assert any(i["is_sample"] for i in radar_all["items"])
+    assert any(not i["is_sample"] for i in radar_all["items"])
+
+
+def test_demo_outcome_flags_all_rows_and_reset_preserves_real_data(
+    app_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts import demo_outcome
+    from tests.conftest import TEST_MIGRATION_DATABASE_URL
+
+    client = _make_client(app_engine)
+    cloud, inst = unique_tenant_claims("s10-demo-reset")
+    fit = make_fit_token(cloud_id=cloud, installation_id=inst, principal="human-real")
+    headers = {"Authorization": f"Bearer {fit}"}
+
+    ch_res = client.post(
+        "/v1/changes",
+        headers={**headers, "Idempotency-Key": f"ch-{uuid4()}"},
+        json={"source_type": "jira_issue", "source_external_id": "KAN-1"},
+    )
+    ch_id = UUID(ch_res.json()["id"])
+    tenant_id = UUID(client.get("/v1/whoami", headers=headers).json()["tenant"]["id"])
+
+    # Create REAL Jira evidence and a REAL human Go decision on KAN-1.
+    _seed_jira_evidence(
+        app_engine,
+        tenant_id=tenant_id,
+        change_id=ch_id,
+        issue_key="KAN-1",
+        excerpt=KAN1_V1,
+        source_version="v1",
+    )
+    dec_res = client.post(
+        f"/v1/changes/{ch_id}/decisions",
+        headers={**headers, "Idempotency-Key": f"dec-{uuid4()}"},
+        json={
+            "verdict": "go",
+            "rationale": "Real production decision",
+            "conditions": [
+                {"key": "fresh", "type": "evidence_fresh", "params": {"max_age_hours": 48}}
+            ],
+        },
+    )
+    assert dec_res.status_code == 201
+    real_dec_id = dec_res.json()["id"]
+
+    # Run demo_outcome against odin_test.
+    monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
+    monkeypatch.setenv("OWNER_DATABASE_URL", TEST_MIGRATION_DATABASE_URL)
+    rc = demo_outcome.run_demo(
+        cloud_id=cloud, environment="DEVELOPMENT", issue_key="KAN-1", reset=False
+    )
+    assert rc == 0
+
+    # Verify every row created by demo_outcome carries is_seeded=true.
+    with tenant_transaction(app_engine, tenant_id) as conn:
+        assert (
+            conn.execute(
+                text(
+                    "SELECT COUNT(*) FROM release_prediction "
+                    "WHERE change_id = :c AND is_seeded = true"
+                ),
+                {"c": ch_id},
+            ).scalar_one()
+            >= 13
+        )
+        assert (
+            conn.execute(
+                text(
+                    "SELECT COUNT(*) FROM release_outcome WHERE change_id = :c AND is_seeded = true"
+                ),
+                {"c": ch_id},
+            ).scalar_one()
+            >= 13
+        )
+        assert (
+            conn.execute(
+                text(
+                    "SELECT COUNT(*) FROM lesson_candidate "
+                    "WHERE change_id = :c AND is_seeded = true"
+                ),
+                {"c": ch_id},
+            ).scalar_one()
+            >= 1
+        )
+        assert (
+            conn.execute(
+                text(
+                    "SELECT COUNT(*) FROM memory_record WHERE change_id = :c AND is_seeded = true"
+                ),
+                {"c": ch_id},
+            ).scalar_one()
+            >= 1
+        )
+        assert (
+            conn.execute(
+                text("SELECT COUNT(*) FROM risk_item WHERE change_id = :c AND is_seeded = true"),
+                {"c": ch_id},
+            ).scalar_one()
+            >= 1
+        )
+
+    # Also verify calibration API with include_seeded=true NEVER returns a rate or "calibrated".
+    cal_seeded = client.get("/v1/calibration?include_seeded=true", headers=headers).json()
+    assert (
+        cal_seeded["seeded_disclaimer"]
+        == "illustrative, seeded; not evidence of predictive accuracy"
+    )
+    for pol in cal_seeded["policies"]:
+        for b in pol["bands"]:
+            assert b["adverse_rate"] is None
+            assert b["status"] != "calibrated"
+
+    # Run reset and verify all demo rows are gone while real evidence & decision remain intact.
+    rc_reset = demo_outcome.run_demo(
+        cloud_id=cloud, environment="DEVELOPMENT", issue_key="KAN-1", reset=True
+    )
+    assert rc_reset == 0
+
+    with tenant_transaction(app_engine, tenant_id) as conn:
+        for tbl in (
+            "release_prediction",
+            "release_outcome",
+            "lesson_candidate",
+            "memory_record",
+            "risk_item",
+        ):
+            cnt = conn.execute(
+                text(f"SELECT COUNT(*) FROM {tbl} WHERE is_seeded = true")  # noqa: S608
+            ).scalar_one()
+            assert cnt == 0, f"Expected 0 seeded rows in {tbl} after reset, got {cnt}"
+
+        # Real evidence and real decision MUST be untouched.
+        assert (
+            conn.execute(
+                text("SELECT COUNT(*) FROM change_evidence WHERE change_id = :c"),
+                {"c": ch_id},
+            ).scalar_one()
+            >= 1
+        )
+        assert (
+            conn.execute(
+                text("SELECT COUNT(*) FROM decision WHERE id = :d"),
+                {"d": UUID(real_dec_id)},
+            ).scalar_one()
+            == 1
+        )

@@ -92,6 +92,14 @@ def _reset(owner_url: str, *, tenant_id: UUID, change_id: UUID) -> None:
             text("DELETE FROM risk_item WHERE tenant_id = :t AND is_seeded = true"),
             {"t": tenant_id},
         )
+        conn.execute(
+            text("DELETE FROM release_outcome WHERE tenant_id = :t AND is_seeded = true"),
+            {"t": tenant_id},
+        )
+        conn.execute(
+            text("DELETE FROM release_prediction WHERE tenant_id = :t AND is_seeded = true"),
+            {"t": tenant_id},
+        )
         if rel_ids:
             conn.execute(
                 text("DELETE FROM release_outcome WHERE release_id = ANY(:ids)"),
@@ -132,9 +140,12 @@ def run_demo(*, cloud_id: str, environment: str, issue_key: str, reset: bool) ->
                 conn.execute(
                     text(
                         "INSERT INTO release "
-                        "(tenant_id, change_id, version_label, status, created_by) "
+                        "(tenant_id, change_id, version_label, status, created_by, "
+                        "rollback_analysis) "
                         "VALUES (:t, :c, '[SEEDED-OUTCOME] v1.0.0-token-refresh', "
-                        "'draft', 'demo-user-1') RETURNING id"
+                        "'draft', 'demo-user-1', "
+                        'CAST(\'{"irreversible_count": 1, "items": ["demo_drop_col"]}\' '
+                        "AS jsonb)) RETURNING id"
                     ),
                     {"t": tenant_id, "c": change_id},
                 ).scalar_one()
@@ -213,7 +224,9 @@ def run_demo(*, cloud_id: str, environment: str, issue_key: str, reset: bool) ->
                 {"t": tenant_id, "r": h_rel, "c": change_id, "ot": otype, "ots": occ_ts},
             )
 
-        radar = sync_and_get_risk_radar(conn, tenant_id=tenant_id, change_id=change_id)
+        radar = sync_and_get_risk_radar(
+            conn, tenant_id=tenant_id, change_id=change_id, include_sample=False
+        )
         real_calib = get_calibration_report(conn, min_calibration_n=10, include_seeded=False)
         seeded_calib = get_calibration_report(conn, min_calibration_n=10, include_seeded=True)
         chain = verify_chain(conn, tenant_id)
@@ -222,13 +235,21 @@ def run_demo(*, cloud_id: str, environment: str, issue_key: str, reset: bool) ->
     print(f"Tenant: {tenant_id} | Change: {change_id} ({issue_key})")
     print(
         f"\n[1] Prediction: band={pred['risk_band'].upper()} ({pred['label']}) "
-        f"factors={len(pred['contributing_factors'])}"
+        f"sample={pred['is_sample']} factors={len(pred['contributing_factors'])}"
     )
-    print(f"[2] Outcome: {out['outcome_type']} ({out['severity']}) -> status=verified")
-    print(f"[3] Lesson Approved: [{approved_mem['record_type']}] {approved_mem['title']}")
     print(
-        f"[4] Risk Radar: open={radar['counts']['open']} "
-        f"high_or_critical={radar['counts']['high_or_critical']}"
+        f"[2] Outcome: {out['outcome_type']} ({out['severity']}) -> status=verified "
+        f"sample={out['is_sample']}"
+    )
+    print(
+        f"[3] Lesson Approved: [{approved_mem['record_type']}] {approved_mem['title']} "
+        f"sample={approved_mem['is_sample']}"
+    )
+    print(
+        f"[4] Risk Radar (real only): open={radar['counts']['open']} "
+        f"high_or_critical={radar['counts']['high_or_critical']} | "
+        f"sample/demo ({radar['sample_counts']['label']}): "
+        f"open={radar['sample_counts']['open']} total={radar['sample_counts']['total']}"
     )
     print(
         f"[5] Real Calibration (seeded excluded): "
@@ -236,16 +257,16 @@ def run_demo(*, cloud_id: str, environment: str, issue_key: str, reset: bool) ->
         f"excluded_seeded={real_calib['excluded']['seeded_or_sample']}"
     )
     print(
-        f"[6] Seeded Calibration Demo (N=12): "
+        f"[6] Seeded Calibration Demo (counts only): "
         f"total_verified={seeded_calib['total_verified_pairs']} "
-        f"| note='{seeded_calib['seeded_disclaimer']}'"
+        f"| label='{seeded_calib['seeded_disclaimer']}'"
     )
     for pol in seeded_calib["policies"]:
         for b in pol["bands"]:
             if b["n"] > 0:
                 print(
                     f"    band={b['predicted_band']}: n={b['n']} adverse={b['adverse_count']} "
-                    f"rate={b['adverse_rate']} status={b['status']}"
+                    f"clean={b['clean_count']} status='{b['status']}'"
                 )
     print(f"\n[7] Audit Chain Verify: ok={chain.ok} checked_events={chain.checked_events}")
     return 0
