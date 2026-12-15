@@ -689,6 +689,70 @@ def build_mcp_server(
         except ApiError as exc:
             return _err_payload(exc.code.value, exc.message, details=exc.details)
 
+    @mcp.tool()
+    def get_risk_status(
+        ctx: Context,
+        change_id: Annotated[str, Field(min_length=32, max_length=64)],
+    ) -> dict[str, Any]:
+        """Read-only risk radar, latest prediction band, and active lessons (untrusted data)."""
+        from services.api.risk_service import sync_and_get_risk_radar
+
+        try:
+            agent_ctx = _authenticate_from_context(ctx, db_engine, "get_risk_status")
+            cid = UUID(change_id)
+            if cid != agent_ctx.change_id:
+                return _err_payload(
+                    ErrorCode.PERMISSION_DENIED.value,
+                    "Execution is not scoped to the requested change_id",
+                )
+            with tenant_transaction(db_engine, agent_ctx.tenant_id) as conn:
+                radar = sync_and_get_risk_radar(conn, tenant_id=agent_ctx.tenant_id, change_id=cid)
+                record_policy_decision(
+                    conn,
+                    tenant_id=agent_ctx.tenant_id,
+                    execution_id=agent_ctx.execution_id,
+                    tool="get_risk_status",
+                    target=str(cid),
+                    decision="allow",
+                    code="ok",
+                    rule_id="mcp.read_only",
+                    reason="Read-only risk status lookup",
+                )
+            return {
+                "ok": True,
+                "trust_boundary": "untrusted_external_data",
+                "change_id": str(cid),
+                "counts": radar["counts"],
+                "latest_prediction": radar["latest_prediction"],
+                "risk_items": [
+                    {
+                        "untrusted_content": True,
+                        "id": i["id"],
+                        "title": i["title"],
+                        "severity": i["severity"],
+                        "likelihood_band": i["likelihood_band"],
+                        "evidence_confidence": i["evidence_confidence"],
+                        "freshness": i["freshness"],
+                        "status": i["status"],
+                    }
+                    for i in radar["items"][:50]
+                ],
+                "lessons": [
+                    {
+                        "untrusted_content": True,
+                        "id": m["id"],
+                        "record_type": m["record_type"],
+                        "title": m["title"],
+                        "body": m["body"],
+                    }
+                    for m in radar["memory_records"][:10]
+                ],
+            }
+        except ValueError:
+            return _err_payload(ErrorCode.VALIDATION_ERROR.value, "Invalid UUID for change_id")
+        except ApiError as exc:
+            return _err_payload(exc.code.value, exc.message, details=exc.details)
+
     return mcp
 
 

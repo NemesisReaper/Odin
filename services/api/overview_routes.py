@@ -17,6 +17,7 @@ from services.api.db import tenant_transaction
 from services.api.decisions import compute_readiness, get_decision_detail
 from services.api.errors import ApiError, ErrorCode
 from services.api.requirements_service import get_change_requirements
+from services.api.risk_service import get_change_set_review_priority, sync_and_get_risk_radar
 from services.api.sync_service import get_sync_status
 
 router = APIRouter(tags=["overview"])
@@ -192,7 +193,13 @@ def get_change_overview(
             "orphan_count": len((trace or {}).get("orphan_changes") or []),
         }
 
-        # 8. Recent audit events (top N).
+        # 8. Risk radar, review priority & lessons summaries.
+        risk_radar = sync_and_get_risk_radar(conn, tenant_id=ctx.tenant_id, change_id=change_id)
+        rev_prio = get_change_set_review_priority(
+            conn, tenant_id=ctx.tenant_id, change_id=change_id
+        )
+
+        # 9. Recent audit events (top N).
         audit_rows = (
             conn.execute(
                 text(
@@ -271,6 +278,25 @@ def get_change_overview(
         "releases": releases,
         "impact": impact_summary,
         "requirements": req_summary,
+        "risk_radar": {
+            "counts": risk_radar["counts"],
+            "latest_prediction_band": (
+                risk_radar["latest_prediction"]["risk_band"]
+                if risk_radar.get("latest_prediction")
+                else None
+            ),
+            "pending_lessons": sum(
+                1 for c in risk_radar.get("lesson_candidates", []) if c["status"] == "pending"
+            ),
+            "active_lessons": len(risk_radar.get("memory_records", [])),
+        },
+        "review_priority": {
+            "subject": "change_set",
+            "area_count": len(rev_prio.get("areas", [])),
+            "high_priority_count": sum(
+                1 for a in rev_prio.get("areas", []) if a["priority_band"] == "high"
+            ),
+        },
         "recent_audit": [
             {
                 "id": str(r["id"]),

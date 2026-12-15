@@ -1,9 +1,11 @@
 [project]
 name = "odin-calibration"
 version = "0.0.0"
-description = "ContextGuard intelligence module: calibration (placeholder, no logic yet)"
+description = "ContextGuard intelligence module: time-ordered categorical calibration and deterministic lesson templates"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "pydantic>=2.8",
+]
 
 [build-system]
 requires = ["hatchling"]

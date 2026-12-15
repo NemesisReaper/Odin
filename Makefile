@@ -76,6 +76,12 @@ demo-trace:    ## Run the KAN-1 requirements, ambiguity & traceability demo
 demo-trace-reset: ## Remove only the seeded requirements/traceability demo data
 	PYTHONPATH=. uv run python scripts/demo_trace.py --reset
 
+demo-outcome:  ## Run the KAN-1 outcomes, calibration & risk radar demo
+	PYTHONPATH=. uv run python scripts/demo_outcome.py
+
+demo-outcome-reset: ## Remove only the seeded outcome/calibration demo data
+	PYTHONPATH=. uv run python scripts/demo_outcome.py --reset
+
 demo-all:      ## Run collision, drift, graph, and trace demos in sequence
 	PYTHONPATH=. uv run python scripts/demo_all.py
 

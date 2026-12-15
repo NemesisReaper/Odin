@@ -9,6 +9,8 @@ dependencies = [
     "odin-decision-drift",
     "odin-dependency-analysis",
     "odin-intent",
+    "odin-risk",
+    "odin-calibration",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "pydantic-settings>=2.4",
@@ -30,3 +32,5 @@ odin-evidence = { workspace = true }
 odin-decision-drift = { workspace = true }
 odin-dependency-analysis = { workspace = true }
 odin-intent = { workspace = true }
+odin-risk = { workspace = true }
+odin-calibration = { workspace = true }

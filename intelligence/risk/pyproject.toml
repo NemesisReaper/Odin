@@ -1,9 +1,11 @@
 [project]
 name = "odin-risk"
 version = "0.0.0"
-description = "ContextGuard intelligence module: risk (placeholder, no logic yet)"
+description = "ContextGuard intelligence module: deterministic risk heuristics, radar, review priority, and debt propagation"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "pydantic>=2.8",
+]
 
 [build-system]
 requires = ["hatchling"]

@@ -9,8 +9,8 @@
 | Capability Status | Count |
 | :--- | ---: |
 | Working (tested & verified) | 29 |
-| Partial (scoped / pending prod config) | 2 |
-| Roadmap (not yet built) | 8 |
+| Partial (scoped / pending prod config) | 8 |
+| Roadmap (not yet built) | 7 |
 
 **Honest Limits**
 - Static dependency analysis covers Python and TypeScript/JavaScript only (no runtime tracing).

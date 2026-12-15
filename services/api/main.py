@@ -55,6 +55,7 @@ from services.api.log import (
 )
 from services.api.overview_routes import router as overview_router
 from services.api.requirements_routes import router as requirements_router
+from services.api.risk_routes import router as risk_router
 from services.api.security import SecurityHardeningMiddleware, enforce_tenant_rate_limit, metrics
 from services.api.sync_service import (
     get_sync_status,
@@ -103,6 +104,7 @@ app.include_router(decision_router)
 app.include_router(graph_router)
 app.include_router(overview_router)
 app.include_router(requirements_router)
+app.include_router(risk_router)
 
 _audit = AuditWriter()
 

@@ -1276,6 +1276,17 @@ def compute_readiness(
         },
     )
 
+    prediction = None
+    if change_id is not None:
+        from services.api.risk_service import record_release_prediction
+
+        prediction = record_release_prediction(
+            conn,
+            tenant_id=tenant_id,
+            release_id=release_id,
+            change_id=change_id,
+        )
+
     return {
         "release_id": str(release_id),
         "version_label": rel["version_label"],
@@ -1286,6 +1297,7 @@ def compute_readiness(
         "blockers": blockers,
         "unknowns": unknowns,
         "rollback": rb,
+        "prediction": prediction,
         "approvals": [
             {
                 "id": str(a["id"]),

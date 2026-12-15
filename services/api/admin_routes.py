@@ -28,7 +28,7 @@ from services.api.idempotency import (
 from services.api.log import get_request_id, get_trace_id
 from services.api.security import metrics
 
-EXPECTED_SCHEMA_REVISION = "0010_sample_cleanup"
+EXPECTED_SCHEMA_REVISION = "0011_outcomes_risk"
 SAMPLE_TAG = "[SAMPLE]"
 ALLOWED_ADMIN_MODULE_TYPES = frozenset({"jira:adminPage"})
 _audit = AuditWriter()

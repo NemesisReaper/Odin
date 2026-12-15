@@ -142,6 +142,15 @@ function App() {
   const [reqError, setReqError] = useState(null);
   const [clarNotes, setClarNotes] = useState({});
   const [wakeAttempt, setWakeAttempt] = useState(0);
+  const [riskOpen, setRiskOpen] = useState(false);
+  const [riskData, setRiskData] = useState(null);
+  const [calibData, setCalibData] = useState(null);
+  const [reviewPrioData, setReviewPrioData] = useState(null);
+  const [riskBusy, setRiskBusy] = useState(false);
+  const [riskErr, setRiskErr] = useState(null);
+  const [outcomeType, setOutcomeType] = useState('incident');
+  const [outcomeSev, setOutcomeSev] = useState('high');
+  const [outcomeNotes, setOutcomeNotes] = useState('');
 
   const fetchChangeDetails = useCallback(async (changeId) => {
     const [changeRes, evRes, auditRes, syncRes, coordRes, decRes, relRes, impactRes, reqRes] =
@@ -450,6 +459,95 @@ function App() {
   useEffect(() => {
     loadPanel();
   }, [loadPanel]);
+
+  const loadRiskAndCalibration = async () => {
+    if (!state.change?.id || riskBusy) return;
+    setRiskBusy(true);
+    setRiskErr(null);
+    try {
+      const [rRes, cRes, pRes] = await Promise.all([
+        invokeRemote({ path: `/v1/changes/${state.change.id}/risk`, method: 'GET' }),
+        invokeRemote({ path: '/v1/calibration', method: 'GET' }),
+        invokeRemote({ path: `/v1/changes/${state.change.id}/review-priority`, method: 'GET' }),
+      ]);
+      if (rRes.status >= 200 && rRes.status < 300) setRiskData(rRes.body);
+      else setRiskErr(extractResponseError(rRes));
+      if (cRes.status >= 200 && cRes.status < 300) setCalibData(cRes.body);
+      if (pRes.status >= 200 && pRes.status < 300) setReviewPrioData(pRes.body);
+    } catch (err) {
+      setRiskErr(classifyThrownError(err));
+    } finally {
+      setRiskBusy(false);
+    }
+  };
+
+  const handleReportOutcome = async (releaseId) => {
+    if (!releaseId || riskBusy) return;
+    setRiskBusy(true);
+    setRiskErr(null);
+    try {
+      const res = await invokeRemote({
+        path: `/v1/releases/${releaseId}/outcomes`,
+        method: 'POST',
+        headers: { 'Idempotency-Key': `outcome:${releaseId}:${Date.now()}` },
+        body: {
+          outcome_type: outcomeType,
+          severity: outcomeSev,
+          occurred_at: new Date().toISOString(),
+          notes: outcomeNotes.trim(),
+        },
+      });
+      if (res.status < 200 || res.status >= 300) {
+        setRiskErr(extractResponseError(res));
+      } else {
+        setOutcomeNotes('');
+        await loadRiskAndCalibration();
+      }
+    } catch (err) {
+      setRiskErr(classifyThrownError(err));
+    } finally {
+      setRiskBusy(false);
+    }
+  };
+
+  const handleVerifyOutcome = async (outcomeId) => {
+    if (!outcomeId || riskBusy) return;
+    setRiskBusy(true);
+    setRiskErr(null);
+    try {
+      const res = await invokeRemote({
+        path: `/v1/outcomes/${outcomeId}/verify`,
+        method: 'POST',
+        headers: { 'Idempotency-Key': `verify:${outcomeId}:${Date.now()}` },
+      });
+      if (res.status < 200 || res.status >= 300) setRiskErr(extractResponseError(res));
+      else await loadRiskAndCalibration();
+    } catch (err) {
+      setRiskErr(classifyThrownError(err));
+    } finally {
+      setRiskBusy(false);
+    }
+  };
+
+  const handleApproveLesson = async (candId) => {
+    if (!candId || riskBusy) return;
+    setRiskBusy(true);
+    setRiskErr(null);
+    try {
+      const res = await invokeRemote({
+        path: `/v1/lessons/${candId}/approve`,
+        method: 'POST',
+        headers: { 'Idempotency-Key': `lesson:${candId}:${Date.now()}` },
+        body: {},
+      });
+      if (res.status < 200 || res.status >= 300) setRiskErr(extractResponseError(res));
+      else await loadRiskAndCalibration();
+    } catch (err) {
+      setRiskErr(classifyThrownError(err));
+    } finally {
+      setRiskBusy(false);
+    }
+  };
 
   const handleRefreshRequirements = async () => {
     if (!state.change?.id || reqBusy) return;
@@ -1696,6 +1794,204 @@ python tools/odin-index/odin_index.py diff \\
                 </ul>
               </div>
             )}
+          </div>
+        )}
+      </div>
+
+      {/* Step 10: Risk Radar, Outcomes & Calibration, Review Priority & Lessons (lazy-loaded) */}
+      <div style={{ marginTop: 14 }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            marginBottom: 6,
+          }}
+        >
+          <span style={{ fontWeight: 600 }}>
+            Risk Radar, Outcomes, Calibration &amp; Review Priority
+          </span>
+          <button
+            type="button"
+            disabled={riskBusy}
+            onClick={() => {
+              const next = !riskOpen;
+              setRiskOpen(next);
+              if (next && !riskData) loadRiskAndCalibration();
+            }}
+          >
+            {riskBusy ? 'Loading…' : riskOpen ? 'Hide details' : 'Load risk & calibration'}
+          </button>
+        </div>
+
+        {riskErr && (
+          <div
+            style={{
+              padding: 8,
+              marginBottom: 8,
+              background: '#FFECEB',
+              border: '1px solid #F87168',
+              borderRadius: 4,
+              fontSize: 12,
+              color: '#AE2A19',
+            }}
+          >
+            <strong>{riskErr.code}:</strong> {riskErr.message}
+          </div>
+        )}
+
+        {riskOpen && riskData && (
+          <div
+            style={{
+              padding: 8,
+              border: '1px solid #DCDFE4',
+              borderRadius: 4,
+              fontSize: 12,
+            }}
+          >
+            {riskData.latest_prediction && (
+              <div style={{ marginBottom: 8 }}>
+                <strong>Heuristic Risk Band:</strong>{' '}
+                <StatusBadge status={riskData.latest_prediction.risk_band} />{' '}
+                <span style={{ color: '#626F86' }}>
+                  ({riskData.latest_prediction.label} · {riskData.latest_prediction.policy_version})
+                </span>
+              </div>
+            )}
+
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>
+              Risk Radar ({riskData.items?.length || 0} items — separate dimensions, no merged score)
+            </div>
+            {(!riskData.items || riskData.items.length === 0) ? (
+              <div style={{ color: '#626F86', marginBottom: 8 }}>No open risk items.</div>
+            ) : (
+              <table
+                style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11, marginBottom: 8 }}
+              >
+                <thead>
+                  <tr style={{ textAlign: 'left', borderBottom: '1px solid #DCDFE4' }}>
+                    <th style={{ padding: '3px 4px' }}>Item</th>
+                    <th style={{ padding: '3px 4px' }}>Severity</th>
+                    <th style={{ padding: '3px 4px' }}>Likelihood</th>
+                    <th style={{ padding: '3px 4px' }}>Confidence</th>
+                    <th style={{ padding: '3px 4px' }}>Freshness</th>
+                    <th style={{ padding: '3px 4px' }}>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {riskData.items.slice(0, 10).map((it) => (
+                    <tr key={it.id} style={{ borderBottom: '1px solid #F1F2F4' }}>
+                      <td style={{ padding: '3px 4px' }}>{it.title}</td>
+                      <td style={{ padding: '3px 4px' }}>{it.severity}</td>
+                      <td style={{ padding: '3px 4px' }}>{it.likelihood_band}</td>
+                      <td style={{ padding: '3px 4px' }}>{it.evidence_confidence}</td>
+                      <td style={{ padding: '3px 4px' }}>{it.freshness}</td>
+                      <td style={{ padding: '3px 4px' }}>
+                        <StatusBadge status={it.status} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+
+            {/* Outcomes & Calibration */}
+            <div style={{ fontWeight: 600, marginTop: 8, marginBottom: 4 }}>
+              Outcomes &amp; Calibration
+            </div>
+            {calibData && (
+              <div style={{ marginBottom: 6, color: '#44546F' }}>
+                Verified pairs: <strong>{calibData.total_verified_pairs}</strong> (min n=
+                {calibData.min_calibration_n}) ·{' '}
+                {calibData.total_verified_pairs < calibData.min_calibration_n
+                  ? 'insufficient data'
+                  : 'categorical bands calibrated'}
+              </div>
+            )}
+            {releases.length > 0 && (
+              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 6 }}>
+                <select value={outcomeType} onChange={(e) => setOutcomeType(e.target.value)}>
+                  <option value="success">success</option>
+                  <option value="defect">defect</option>
+                  <option value="incident">incident</option>
+                  <option value="rollback">rollback</option>
+                  <option value="hotfix">hotfix</option>
+                </select>
+                <select value={outcomeSev} onChange={(e) => setOutcomeSev(e.target.value)}>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                  <option value="critical">critical</option>
+                </select>
+                <input
+                  type="text"
+                  value={outcomeNotes}
+                  onChange={(e) => setOutcomeNotes(e.target.value)}
+                  placeholder="Outcome notes (untrusted text)..."
+                  style={{ flex: 1, fontSize: 11 }}
+                />
+                <button
+                  type="button"
+                  disabled={riskBusy}
+                  onClick={() => handleReportOutcome(releases[0].release_id)}
+                >
+                  Record outcome
+                </button>
+              </div>
+            )}
+            {(riskData.outcomes || []).map((o) => (
+              <div key={o.id} style={{ marginBottom: 4 }}>
+                <code>{o.outcome_type}</code> ({o.severity}) · <StatusBadge status={o.status} />
+                {o.status === 'reported' && (
+                  <button
+                    type="button"
+                    disabled={riskBusy}
+                    style={{ marginLeft: 6, fontSize: 10 }}
+                    onClick={() => handleVerifyOutcome(o.id)}
+                  >
+                    Verify outcome
+                  </button>
+                )}
+              </div>
+            ))}
+
+            {/* Review Priority */}
+            <div style={{ fontWeight: 600, marginTop: 8, marginBottom: 4 }}>
+              Change-Set Review Priority ({reviewPrioData?.areas?.length || 0})
+            </div>
+            {(reviewPrioData?.areas || []).slice(0, 5).map((a) => (
+              <div key={a.area_key} style={{ marginBottom: 3 }}>
+                <code>{a.path}</code> · <StatusBadge status={a.priority_band} />{' '}
+                {a.overridden && <em>(overridden: {a.override_reason})</em>}
+              </div>
+            ))}
+
+            {/* Lessons */}
+            <div style={{ fontWeight: 600, marginTop: 8, marginBottom: 4 }}>
+              Lessons ({riskData.memory_records?.length || 0} approved,{' '}
+              {(riskData.lesson_candidates || []).filter((c) => c.status === 'pending').length}{' '}
+              pending)
+            </div>
+            {(riskData.lesson_candidates || [])
+              .filter((c) => c.status === 'pending')
+              .map((c) => (
+                <div key={c.id} style={{ marginBottom: 4 }}>
+                  <strong>{c.title}</strong>{' '}
+                  <button
+                    type="button"
+                    disabled={riskBusy}
+                    style={{ fontSize: 10 }}
+                    onClick={() => handleApproveLesson(c.id)}
+                  >
+                    Approve lesson
+                  </button>
+                </div>
+              ))}
+            {(riskData.memory_records || []).slice(0, 5).map((m) => (
+              <div key={m.id} style={{ marginBottom: 3, color: '#44546F' }}>
+                [{m.record_type}] <strong>{m.title}</strong> ({m.status})
+              </div>
+            ))}
           </div>
         )}
       </div>

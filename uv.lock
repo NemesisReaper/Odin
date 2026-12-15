@@ -535,11 +535,13 @@ dependencies = [
     { name = "alembic" },
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "odin-calibration" },
     { name = "odin-decision-drift" },
     { name = "odin-dependency-analysis" },
     { name = "odin-evidence" },
     { name = "odin-intent" },
     { name = "odin-policy" },
+    { name = "odin-risk" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pydantic-settings" },
     { name = "pyjwt", extra = ["crypto"] },
@@ -552,11 +554,13 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.13" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.27" },
+    { name = "odin-calibration", editable = "intelligence/calibration" },
     { name = "odin-decision-drift", editable = "intelligence/decision-drift" },
     { name = "odin-dependency-analysis", editable = "intelligence/dependency-analysis" },
     { name = "odin-evidence", editable = "packages/evidence" },
     { name = "odin-intent", editable = "intelligence/intent" },
     { name = "odin-policy", editable = "packages/policy" },
+    { name = "odin-risk", editable = "intelligence/risk" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
     { name = "pydantic-settings", specifier = ">=2.4" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.9" },
@@ -568,6 +572,12 @@ requires-dist = [
 name = "odin-calibration"
 version = "0.0.0"
 source = { editable = "intelligence/calibration" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.8" }]
 
 [[package]]
 name = "odin-coordination"
@@ -681,6 +691,12 @@ requires-dist = [{ name = "pydantic", specifier = ">=2.9" }]
 name = "odin-risk"
 version = "0.0.0"
 source = { editable = "intelligence/risk" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.8" }]
 
 [[package]]
 name = "odin-semantic-change"

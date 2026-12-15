@@ -1,6 +1,6 @@
 # ContextGuard (`odin`) Foundation Data Model
 
-*Migrations: `0002_foundation` through `0010_sample_cleanup` (PostgreSQL 16 + `pgvector`).*
+*Migrations: `0002_foundation` through `0011_outcomes_risk` (PostgreSQL 16 + `pgvector`).*
 
 ## 1. Tenancy & Core Entities
 
@@ -74,6 +74,10 @@ erDiagram
 | `intent_snapshot` *(0009)* | Versioned requirements snapshots parsed from normalized Jira evidence (`version`, `goal`, `non_goals`, `constraints`, `requirements`, `criteria_diff`, `status`: `draft`/`confirmed`/`needs_reconfirmation`). Core content immutable via `trg_intent_snapshot_core_immutable`; forced RLS; no `DELETE` for `odin_app`. | `UNIQUE (tenant_id, change_id, version)`, `IX (tenant_id, change_id, version DESC)` |
 | `clarification_question` *(0009)* | Deterministic ambiguity findings with exact passage, `[span_start, span_end)`, rule ID, question, placeholder suggestion, and human resolution (`open`/`clarified`/`dismissed`). Forced RLS; no `DELETE` for `odin_app`. | `UNIQUE (tenant_id, snapshot_id, req_id, rule_id, span_start, span_end)`, `IX (tenant_id, change_id, status)` |
 | `requirement_trace_link` *(0009)* | Inferred or human-confirmed traceability links between a requirement ID (`<ISSUE>#AC<n>`) and a code/test symbol (`status`: `inferred`/`confirmed`). Forced RLS; no `DELETE` for `odin_app`. | `UNIQUE (tenant_id, change_id, req_id, target_type, target_key)`, `IX (tenant_id, change_id, req_id)` |
+| `release_prediction`, `release_outcome` *(0011)* | Immutable heuristic release risk predictions (`risk_band`, `feature_snapshot`, `contributing_factors`, `is_seeded`) and human-verified release outcomes (`reported`/`verified`/`superseded`). Forced RLS; no `DELETE` for `odin_app`. | `IX (tenant_id, release_id, created_at/occurred_at DESC)` |
+| `risk_item` *(0011)* | Normalized, fingerprint-deduplicated risk radar items with separate severity, likelihood band, evidence confidence, freshness, and expiring human acceptance. Forced RLS; no `DELETE` for `odin_app`. | `UNIQUE (tenant_id, change_id, fingerprint)`, `IX (tenant_id, component, status)` |
+| `lesson_candidate`, `memory_record` *(0011)* | Deterministic lesson candidates generated from verified outcomes and human-approved memory records with supersession and provenance. Forced RLS; no `DELETE` for `odin_app`. | `IX (tenant_id, component, rule_id, status)` |
+| `review_priority_feedback` *(0011)* | Reviewer overrides (`not_relevant`) and usefulness feedback on change-set review priority areas. Forced RLS; no `DELETE` for `odin_app`. | `IX (tenant_id, change_id, area_key)` |
 
 ### `sync_status_enum` *(0003)*
 

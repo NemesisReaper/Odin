@@ -96,6 +96,7 @@ async def test_mcp_sdk_client_all_tools_and_contracts(app_engine: Engine) -> Non
                         "check_decision_validity",
                         "get_blast_radius",
                         "get_requirements_status",
+                        "get_risk_status",
                     }
 
                     def _parse(res) -> dict:

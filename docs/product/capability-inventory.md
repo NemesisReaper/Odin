@@ -7,9 +7,9 @@
 | Status | Count |
 | :--- | ---: |
 | `working` (verified by tests/demos) | 29 |
-| `partial` (implemented with documented limits) | 2 |
-| `roadmap` (not yet implemented) | 8 |
-| **Total tracked capabilities** | **39** |
+| `partial` (implemented with documented limits) | 8 |
+| `roadmap` (not yet implemented) | 7 |
+| **Total tracked capabilities** | **44** |
 
 ### Merged Duplicates
 - Capabilities 23 & 48 (decision re-evaluation & drift explanation) merged into C23.
@@ -71,8 +71,13 @@
 | C27 | M6: Semantic Change & Verification | Automated test-impact selection & execution runner | `roadmap` | Not implemented; currently relies on explicit covers markers and submitted test_result evidence. | — |
 | C28 | M7: Organizational Memory | Historical ADR/incident retrieval & pgvector similarity | `roadmap` | pgvector extension is enabled in Postgres, but no embedding/retrieval pipeline is built yet. | — |
 | C29 | M7: Organizational Memory | Cross-change ownership & tribal-knowledge graph | `roadmap` | Not implemented; component owners are currently declared statically in odin-architecture.yml. | — |
-| C30 | M8: Risk & Calibration | Historical outcome calibration & false-positive feedback loop | `roadmap` | Not implemented; no ML or outcome scoring is performed. | — |
+| C30 | M8: Risk & Calibration | Historical outcome calibration & false-positive feedback loop (45) | `partial` | Time-ordered categorical calibration with anti-leakage and MIN_CALIBRATION_N gating; seeded demo only until real production outcomes accrue. | `tests/unit/test_risk_and_calibration.py::test_calibration_anti_leakage_sample_gating_and_seeded_exclusion`; `tests/integration/test_outcomes_calibration_risk.py::test_outcomes_verification_lessons_radar_acceptance_expiry_and_calibration`; `make demo-outcome`; `docs/architecture/outcomes-risk.md` |
 | C31 | M8: Risk & Calibration | Agent trust-score progression | `roadmap` | Intentionally held at trust_state='unrated' for MVP; automated trust scoring is roadmap. | `docs/architecture/agent-governance.md` |
+| C32_debt | M5: Dependency Graph & Blast Radius | Debt propagation lite (32) | `partial` | Static reverse-dependency propagation of open debt/baseline violations ranked by downstream component leverage with uncertainty label. | `tests/unit/test_risk_and_calibration.py::test_confidence_hierarchy_review_priority_and_debt_propagation`; `docs/architecture/outcomes-risk.md` |
+| C36_radar | M8: Risk & Calibration | Multi-dimensional Risk Radar (36) | `partial` | Normalized risk items with separate severity, likelihood band, evidence confidence, freshness, and expiring human risk acceptance. | `tests/integration/test_outcomes_calibration_risk.py::test_outcomes_verification_lessons_radar_acceptance_expiry_and_calibration`; `make demo-outcome`; `docs/architecture/outcomes-risk.md` |
+| C43_pred | M8: Risk & Calibration | Rule-based heuristic release risk predictions (43) | `partial` | Immutable table-driven categorical risk bands (low/medium/high/unknown) recorded before release outcomes; no probabilities. | `tests/unit/test_risk_and_calibration.py::test_prediction_rules_unknown_on_missing_and_no_probabilities`; `make demo-outcome`; `docs/architecture/outcomes-risk.md` |
+| C47_lessons | M7: Organizational Memory | Verified-outcome lesson candidates & human-approved memory (47) | `partial` | Deterministic lesson templates from verified outcomes promoted to memory_record only on human approval. | `tests/integration/test_outcomes_calibration_risk.py::test_outcomes_verification_lessons_radar_acceptance_expiry_and_calibration`; `make demo-outcome`; `docs/architecture/outcomes-risk.md` |
+| C50_review | M5: Dependency Graph & Blast Radius | Change-set review priority & reviewer overrides (50) | `partial` | Explainable structural ranking of change-set review areas with reviewer overrides and usefulness feedback (no PR object). | `tests/unit/test_risk_and_calibration.py::test_confidence_hierarchy_review_priority_and_debt_propagation`; `docs/architecture/outcomes-risk.md` |
 | C32 | M10: Productionization & Operations | Hardened multi-stage Docker images & Caddy TLS compose | `working` | Non-root pinned Dockerfiles, compose.prod.yaml with Caddy-only ports, and production startup guardrails. | `tests/security/test_production_readiness.py::test_production_mode_refuses_insecure_defaults_and_accepts_hardened_config`; `make prod-check`; `docs/deploy/runbook.md` |
 | C33 | M10: Productionization & Operations | Tenant/principal rate limiting & trusted proxy headers | `working` | Per-tenant/principal buckets for authenticated Forge traffic and trusted X-Forwarded-For handling. | `tests/security/test_production_readiness.py::test_rate_limiting_and_security_headers`; `make test`; `docs/deploy/runbook.md` |
 | C34 | M10: Productionization & Operations | Uninstall lifecycle & tenant data purge | `working` | Fast-ack preUninstall job, credential/lease revocation, grace-period purge, and cross-tenant safe deletion. | `tests/security/test_production_readiness.py::test_uninstall_and_purge_is_cross_tenant_safe`; `make test`; `docs/legal/data-processing.md` |

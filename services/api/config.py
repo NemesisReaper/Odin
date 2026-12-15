@@ -118,6 +118,10 @@ class Settings(BaseSettings):
     # forwarding is verified end-to-end (`TODO(verify)`).
     allow_self_service_delete_in_prod: bool = False
 
+    # Calibration & outcome verification settings.
+    min_calibration_n: int = 10
+    outcome_self_verify_cooloff_seconds: int = 300
+
     log_level: str = "INFO"
 
     @property
